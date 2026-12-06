@@ -861,7 +861,7 @@ async function runCohortForModel({
             primary: modelSpec.id,
             tier: modelSpec.tier || "sonnet",
             effort: effectiveEffort,
-            effort_enforced_by_proxy: Boolean(st.proxy && enforceEffortInProxy && effectiveEffort !== "off"),
+            effort_enforced_by_proxy: Boolean((telemetrySource === "proxy" || telemetrySource === "hybrid") && st.proxy && enforceEffortInProxy && effectiveEffort !== "off"),
             orchestrator_enabled: st.orchestratorEnabled,
             subagent_model: st.subagentModel,
             subagent_effort: st.subagentEffort,

@@ -309,7 +309,7 @@ export class ClaudeCodeAdapter extends BaseAdapter {
       "--permission-mode",
       "bypassPermissions",
       "--allowedTools",
-      "Bash,Read,Edit,Write,Glob,Grep",
+      "Bash,Read,Edit,Write,Glob,Grep,Agent,Task",
     ];
     if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
       args.push("--effort", ctx.effort);
@@ -358,6 +358,20 @@ export class ClaudeCodeAdapter extends BaseAdapter {
           });
         }
 
+        let finalTokens = tokens;
+        if (byModel.length > 0) {
+          const sumModelTokens = buildTokenBreakdown({
+            input: byModel.reduce((s, m) => s + Math.max(0, m.uncached_prompt_tokens - m.cache_creation_tokens), 0),
+            cacheCreate: byModel.reduce((s, m) => s + m.cache_creation_tokens, 0),
+            cacheRead: byModel.reduce((s, m) => s + m.cached_tokens, 0),
+            output: byModel.reduce((s, m) => s + m.completion_tokens, 0),
+            thinking: byModel.reduce((s, m) => s + m.reasoning_tokens, 0),
+          });
+          if (sumModelTokens.total_tokens > tokens.total_tokens) {
+            finalTokens = sumModelTokens;
+          }
+        }
+
         return {
           model: canonicalModel,
           turns: typeof data.num_turns === "number" ? data.num_turns : null,
@@ -368,7 +382,7 @@ export class ClaudeCodeAdapter extends BaseAdapter {
               : null,
           ttft_ms: typeof data.ttft_ms === "number" ? data.ttft_ms : null,
           by_model: byModel,
-          tokens,
+          tokens: finalTokens,
         };
       } catch {
         // Continue
