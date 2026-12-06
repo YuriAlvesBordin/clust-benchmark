@@ -67,6 +67,21 @@ export function measureFootprint(binPath, versionArgs = ["--version"]) {
   };
 }
 
+function buildTokenBreakdown({ input = 0, cacheCreate = 0, cacheRead = 0, output = 0, thinking = 0 }) {
+  const promptTokens = input + cacheCreate + cacheRead;
+  const uncachedPrompt = input + cacheCreate;
+  return {
+    prompt_tokens: promptTokens,
+    uncached_prompt_tokens: uncachedPrompt,
+    cache_creation_tokens: cacheCreate,
+    cached_tokens: cacheRead,
+    completion_tokens: output,
+    reasoning_tokens: thinking,
+    billable_non_cached_tokens: uncachedPrompt + output,
+    total_tokens: promptTokens + output,
+  };
+}
+
 class BaseAdapter {
   constructor(name, binaryHint) {
     this.name = name;
@@ -101,8 +116,7 @@ export class ClustAdapter extends BaseAdapter {
     const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
 
     if (isAnthropic && !hasApiKey) {
-      // OAuth (`clust login`) mode: keep default CLUST_HOME credentials and route via proxy if active
-      if (ctx.proxyUrl) env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+      if (ctx.proxyUrl && ctx.forceProxy) env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
       return env;
     }
 
@@ -167,26 +181,20 @@ export class ClustAdapter extends BaseAdapter {
       try {
         const data = JSON.parse(ln);
         const u = data.total_usage || data.usage || {};
-        const input = Number(u.input_tokens || 0);
-        const cacheRead = Number(u.cache_read_input_tokens || 0);
-        const cacheCreate = Number(u.cache_creation_input_tokens || 0);
-        const output = Number(u.output_tokens || 0);
-        const thinking = Number(u.output_tokens_details?.thinking_tokens || 0);
-        const promptTokens = input + cacheRead + cacheCreate;
+        const tokens = buildTokenBreakdown({
+          input: Number(u.input_tokens || 0),
+          cacheCreate: Number(u.cache_creation_input_tokens || 0),
+          cacheRead: Number(u.cache_read_input_tokens || 0),
+          output: Number(u.output_tokens || 0),
+          thinking: Number(u.output_tokens_details?.thinking_tokens || 0),
+        });
         return {
           model: data.model || null,
           turns: typeof data.num_turns === "number" ? data.num_turns : null,
           tool_calls_count: typeof data.tool_calls === "number" ? data.tool_calls : null,
           cost_usd: typeof data.cost_usd === "number" ? data.cost_usd : null,
           subagent_usage: data.subagent_usage || {},
-          tokens: {
-            prompt_tokens: promptTokens,
-            uncached_prompt_tokens: input + cacheCreate,
-            cached_tokens: cacheRead,
-            completion_tokens: output,
-            reasoning_tokens: thinking,
-            total_tokens: promptTokens + output,
-          },
+          tokens,
         };
       } catch {
         // Continue scanning lines
@@ -203,8 +211,13 @@ export class ClaudeCodeAdapter extends BaseAdapter {
 
   prepareAgent(ctx) {
     const env = { ...process.env };
-    if (ctx.proxyUrl) env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
-    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+    const hasApiKey = Boolean(ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]);
+    // Only route through local HTTP proxy when API key is used (or forced),
+    // because claude.ai OAuth rejects local plain-HTTP ANTHROPIC_BASE_URL.
+    if (ctx.proxyUrl && (hasApiKey || ctx.forceProxy)) {
+      env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+    }
+    if (hasApiKey) {
       env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
     }
     return env;
@@ -241,12 +254,13 @@ export class ClaudeCodeAdapter extends BaseAdapter {
       try {
         const data = JSON.parse(ln);
         const u = data.usage || {};
-        const input = Number(u.input_tokens || 0);
-        const cacheRead = Number(u.cache_read_input_tokens || 0);
-        const cacheCreate = Number(u.cache_creation_input_tokens || 0);
-        const output = Number(u.output_tokens || 0);
-        const thinking = Number(u.output_tokens_details?.thinking_tokens || 0);
-        const promptTokens = input + cacheRead + cacheCreate;
+        const tokens = buildTokenBreakdown({
+          input: Number(u.input_tokens || 0),
+          cacheCreate: Number(u.cache_creation_input_tokens || 0),
+          cacheRead: Number(u.cache_read_input_tokens || 0),
+          output: Number(u.output_tokens || 0),
+          thinking: Number(u.output_tokens_details?.thinking_tokens || 0),
+        });
         const modelUsageKeys = Object.keys(data.modelUsage || {});
         const canonicalModel =
           data.modelUsage?.[modelUsageKeys[0]]?.canonicalModel || modelUsageKeys[0] || null;
@@ -260,14 +274,204 @@ export class ClaudeCodeAdapter extends BaseAdapter {
               ? Math.round((data.duration_api_ms / 1000) * 1000) / 1000
               : null,
           ttft_ms: typeof data.ttft_ms === "number" ? data.ttft_ms : null,
-          tokens: {
-            prompt_tokens: promptTokens,
-            uncached_prompt_tokens: input + cacheCreate,
-            cached_tokens: cacheRead,
-            completion_tokens: output,
-            reasoning_tokens: thinking,
-            total_tokens: promptTokens + output,
-          },
+          tokens,
+        };
+      } catch {
+        // Continue
+      }
+    }
+    return {};
+  }
+}
+
+export class HermesAdapter extends BaseAdapter {
+  constructor() {
+    super("hermes", "hermes");
+  }
+
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    const hasApiKey = Boolean(ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]);
+    if (ctx.proxyUrl && (hasApiKey || ctx.forceProxy)) {
+      env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+    }
+    if (hasApiKey) {
+      env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
+    }
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt, ws, ctx }) {
+    const args = [
+      "chat",
+      "--query-file",
+      "-",
+      "--oneshot",
+      "--quiet",
+      "--format",
+      "stream-json",
+      "--model",
+      ctx.model,
+      "--provider",
+      ctx.provider || "anthropic",
+      "--yolo",
+      "--safe-mode",
+      "--in",
+      ws,
+    ];
+    if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
+      args.push("--reasoning", ctx.effort);
+    }
+    return {
+      cmd: binPath,
+      args,
+      stdin: prompt,
+    };
+  }
+
+  parseOutput(stdout) {
+    let input = 0;
+    let cacheRead = 0;
+    let cacheCreate = 0;
+    let output = 0;
+    let turns = 0;
+    let costUsd = null;
+    for (const raw of (stdout || "").split(/\r?\n/)) {
+      const ln = raw.trim();
+      if (!ln.startsWith("{")) continue;
+      try {
+        const ev = JSON.parse(ln);
+        const u = ev.usage || ev.session_usage;
+        if (u && typeof u === "object") {
+          input = Math.max(input, Number(u.input_tokens ?? u.prompt_tokens ?? 0));
+          cacheRead = Math.max(cacheRead, Number(u.cache_read_input_tokens ?? u.cached_tokens ?? 0));
+          cacheCreate = Math.max(cacheCreate, Number(u.cache_creation_input_tokens ?? 0));
+          output = Math.max(output, Number(u.output_tokens ?? u.completion_tokens ?? 0));
+        }
+        if (typeof ev.turns === "number") turns = Math.max(turns, ev.turns);
+        if (typeof ev.cost_usd === "number") costUsd = ev.cost_usd;
+      } catch {
+        // Ignore non-JSON lines
+      }
+    }
+    if (input + cacheRead + cacheCreate + output === 0) return {};
+    return {
+      turns: turns || null,
+      cost_usd: costUsd,
+      tokens: buildTokenBreakdown({ input, cacheCreate, cacheRead, output }),
+    };
+  }
+}
+
+export class ClineAdapter extends BaseAdapter {
+  constructor() {
+    super("cline", "cline");
+  }
+
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    const hasApiKey = Boolean(ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]);
+    if (ctx.proxyUrl && (hasApiKey || ctx.forceProxy)) {
+      env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+    }
+    if (hasApiKey) {
+      env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
+    }
+    env.CLINE_API_PROVIDER = ctx.provider || "anthropic";
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt, ctx }) {
+    return {
+      cmd: binPath,
+      args: ["-y", "--output-format", "json", "-m", ctx.model, prompt],
+      stdin: null,
+    };
+  }
+
+  parseOutput(stdout) {
+    const lines = (stdout || "").split(/\r?\n/).reverse();
+    for (const raw of lines) {
+      const ln = raw.trim();
+      if (!ln.startsWith("{")) continue;
+      try {
+        const data = JSON.parse(ln);
+        const u = data.usage || data.tokens;
+        if (!u) continue;
+        return {
+          cost_usd: typeof data.cost_usd === "number" ? data.cost_usd : null,
+          tokens: buildTokenBreakdown({
+            input: Number(u.input_tokens ?? u.prompt_tokens ?? 0),
+            cacheCreate: Number(u.cache_creation_input_tokens ?? 0),
+            cacheRead: Number(u.cache_read_input_tokens ?? u.cached_tokens ?? 0),
+            output: Number(u.output_tokens ?? u.completion_tokens ?? 0),
+          }),
+        };
+      } catch {
+        // Continue
+      }
+    }
+    return {};
+  }
+}
+
+export class GeminiCliAdapter extends BaseAdapter {
+  constructor() {
+    super("gemini-cli", "gemini");
+  }
+
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    if (process.env.GEMINI_API_KEY) env.GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+      env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
+    }
+    if (ctx.proxyUrl && ctx.forceProxy) {
+      env.GEMINI_API_BASE_URL = ctx.proxyUrl;
+    }
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt, ctx }) {
+    return {
+      cmd: binPath,
+      args: ["-p", prompt, "--model", ctx.model, "--yolo", "--output-format", "json"],
+      stdin: null,
+    };
+  }
+
+  parseOutput(stdout) {
+    const lines = (stdout || "").split(/\r?\n/).reverse();
+    for (const raw of lines) {
+      const ln = raw.trim();
+      if (!ln.startsWith("{")) continue;
+      try {
+        const data = JSON.parse(ln);
+        const models = data.stats?.models || {};
+        let input = 0;
+        let cached = 0;
+        let output = 0;
+        let thoughts = 0;
+        for (const m of Object.values(models)) {
+          const tok = m?.tokens || {};
+          input += Number(tok.prompt ?? tok.input ?? 0);
+          cached += Number(tok.cached ?? 0);
+          output += Number(tok.candidates ?? tok.output ?? 0);
+          thoughts += Number(tok.thoughts ?? 0);
+        }
+        if (input + cached + output === 0 && data.usage) {
+          input = Number(data.usage.input_tokens ?? data.usage.prompt_tokens ?? 0);
+          cached = Number(data.usage.cached_tokens ?? 0);
+          output = Number(data.usage.output_tokens ?? data.usage.completion_tokens ?? 0);
+        }
+        if (input + cached + output === 0) continue;
+        return {
+          tokens: buildTokenBreakdown({
+            input: Math.max(0, input - cached),
+            cacheRead: cached,
+            output,
+            thinking: thoughts,
+          }),
         };
       } catch {
         // Continue
@@ -479,6 +683,10 @@ function splitShellTemplate(input) {
 export const BUILTIN_ADAPTERS = {
   clust: () => new ClustAdapter(),
   "claude-code": () => new ClaudeCodeAdapter(),
+  cline: () => new ClineAdapter(),
+  "gemini-cli": () => new GeminiCliAdapter(),
+  gemini: () => new GeminiCliAdapter(),
+  hermes: () => new HermesAdapter(),
   codex: () => new CodexAdapter(),
   opencode: () => new OpenCodeAdapter(),
   aider: () => new AiderAdapter(),

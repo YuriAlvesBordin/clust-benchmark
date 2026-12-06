@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 /**
- * Main CLI for clust-benchmark: run agents under a configurable single-provider
- * Anthropic standard (default: claude-sonnet-5-5 + claude-haiku-5-5 @ medium effort),
- * publish dedicated agent/* branches, run security audits, and regenerate the leaderboard.
+ * Main CLI for clust-benchmark:
+ * - Single-provider Anthropic default (claude-sonnet-5-5 + claude-haiku-5-5 @ medium effort)
+ * - Statistical rigor: repeated trials (default repeats=3), median + IQR/stddev dispersion
+ * - Interleaved round-robin multi-agent execution to cancel network/API drift
+ * - Non-cached+output token accounting & USD cost modeling
+ * - Dedicated orphan `agent/*` branch publishing & leaderboard generation
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -36,15 +39,72 @@ export function loadBenchmarkConfig(configPath = DEFAULT_CONFIG_PATH) {
       defaults: {
         effort: "medium",
         enforce_effort_in_proxy: true,
+        repeats: 3,
+        interleaved: true,
+        baseline_agent: "clust",
         timeout_seconds: 600,
       },
       models: [
         { id: "claude-sonnet-5-5", tier: "sonnet", effort: "medium" },
         { id: "claude-haiku-5-5", tier: "haiku", effort: "medium" },
       ],
+      pricing_usd_per_1m: {
+        "claude-sonnet-5-5": { input: 3.0, cache_write: 3.75, cache_read: 0.3, output: 15.0 },
+        "claude-haiku-5-5": { input: 1.0, cache_write: 1.25, cache_read: 0.1, output: 5.0 },
+      },
     };
   }
   return parseYaml(fs.readFileSync(configPath, "utf8"));
+}
+
+function round(n, digits = 3) {
+  const factor = 10 ** digits;
+  return Math.round(n * factor) / factor;
+}
+
+function quantile(sorted, q) {
+  if (!sorted.length) return null;
+  if (sorted.length === 1) return sorted[0];
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  const frac = pos - lo;
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * frac;
+}
+
+export function computeStats(rawValues, digits = 3) {
+  const vals = rawValues.filter((v) => typeof v === "number" && Number.isFinite(v));
+  if (vals.length === 0) {
+    return {
+      median: null,
+      mean: null,
+      stddev: null,
+      iqr: null,
+      p25: null,
+      p75: null,
+      min: null,
+      max: null,
+    };
+  }
+  const s = [...vals].sort((a, b) => a - b);
+  const med = quantile(s, 0.5);
+  const meanVal = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const variance =
+    vals.length > 1
+      ? vals.reduce((acc, v) => acc + (v - meanVal) ** 2, 0) / (vals.length - 1)
+      : 0;
+  const p25 = quantile(s, 0.25);
+  const p75 = quantile(s, 0.75);
+  return {
+    median: round(med, digits),
+    mean: round(meanVal, digits),
+    stddev: round(Math.sqrt(variance), digits),
+    iqr: round(p75 - p25, digits),
+    p25: round(p25, digits),
+    p75: round(p75, digits),
+    min: round(s[0], digits),
+    max: round(s[s.length - 1], digits),
+  };
 }
 
 function gitHeadSha(repoDir) {
@@ -74,18 +134,6 @@ function inferUpstreamKind(providerName, url) {
   if (u.includes("anthropic")) return "anthropic";
   if (u.includes("11434") || u.includes("ollama")) return "ollama";
   return "openai";
-}
-
-function median(values) {
-  if (!values.length) return 0;
-  const s = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(s.length / 2);
-  return s.length % 2 === 0 ? (s[mid - 1] + s[mid]) / 2 : s[mid];
-}
-
-function round(n, digits = 3) {
-  const factor = 10 ** digits;
-  return Math.round(n * factor) / factor;
 }
 
 function runAgentProcess({ cmd, args, cwd, env, stdinText, timeoutMs }) {
@@ -152,139 +200,278 @@ function runAgentProcess({ cmd, args, cwd, env, stdinText, timeoutMs }) {
   });
 }
 
-function loadPrices(pricesPath) {
-  if (!pricesPath) return {};
-  return JSON.parse(fs.readFileSync(path.resolve(pricesPath), "utf8"));
+function loadPrices(cfg, pricesPath) {
+  const base = { ...(cfg.pricing_usd_per_1m || {}) };
+  if (pricesPath) {
+    const custom = JSON.parse(fs.readFileSync(path.resolve(pricesPath), "utf8"));
+    Object.assign(base, custom);
+  }
+  return base;
 }
 
-function estimateCostUsd(modelName, tokens, pricesMap) {
-  const p = pricesMap[modelName];
+export function estimateCostUsd(modelName, tokens, pricesMap) {
+  const p = pricesMap?.[modelName];
   if (!p) return null;
-  const inRate = Number(p.input_per_1m || 0);
-  const cachedRate = Number(p.cached_input_per_1m ?? inRate);
-  const outRate = Number(p.output_per_1m || 0);
+  const inRate = Number(p.input ?? p.input_per_1m ?? 0);
+  const cacheWriteRate = Number(p.cache_write ?? p.cache_write_per_1m ?? inRate);
+  const cacheReadRate = Number(p.cache_read ?? p.cached_input_per_1m ?? inRate);
+  const outRate = Number(p.output ?? p.output_per_1m ?? 0);
+
+  const cacheCreate = Number(tokens.cache_creation_tokens || 0);
+  const pureInput = Math.max(0, Number(tokens.uncached_prompt_tokens || 0) - cacheCreate);
+  const cachedRead = Number(tokens.cached_tokens || 0);
+  const completion = Number(tokens.completion_tokens || 0);
+
   const cost =
-    (tokens.uncached_prompt_tokens / 1_000_000) * inRate +
-    (tokens.cached_tokens / 1_000_000) * cachedRate +
-    (tokens.completion_tokens / 1_000_000) * outRate;
+    (pureInput / 1_000_000) * inRate +
+    (cacheCreate / 1_000_000) * cacheWriteRate +
+    (cachedRead / 1_000_000) * cacheReadRate +
+    (completion / 1_000_000) * outRate;
   return round(cost, 6);
 }
 
-async function runSingleModel({ opts, cfg, modelSpec, outDir, manifest, selectedTasks, adapter, binPath, footprint, pricesMap }) {
+function emptyTokenObj() {
+  return {
+    prompt_tokens: 0,
+    uncached_prompt_tokens: 0,
+    cache_creation_tokens: 0,
+    cached_tokens: 0,
+    completion_tokens: 0,
+    reasoning_tokens: 0,
+    billable_non_cached_tokens: 0,
+    total_tokens: 0,
+    cache_hit_pct: 0,
+    est_cost_usd: null,
+  };
+}
+
+function enrichTokens(rawTokens, modelId, pricesMap, reportedCostUsd) {
+  const prompt = Number(rawTokens.prompt_tokens || 0);
+  const cacheCreate = Number(rawTokens.cache_creation_tokens || 0);
+  const cached = Number(rawTokens.cached_tokens || 0);
+  const uncached = Number(rawTokens.uncached_prompt_tokens ?? Math.max(0, prompt - cached));
+  const completion = Number(rawTokens.completion_tokens || 0);
+  const reasoning = Number(rawTokens.reasoning_tokens || 0);
+  const billable = Number(rawTokens.billable_non_cached_tokens ?? (uncached + completion));
+  const total = Number(rawTokens.total_tokens ?? (prompt + completion));
+  const cacheHitPct = prompt > 0 ? round((cached / prompt) * 100, 2) : 0;
+
+  let estCost = null;
+  if (typeof reportedCostUsd === "number" && reportedCostUsd > 0) {
+    estCost = round(reportedCostUsd, 6);
+  } else {
+    estCost = estimateCostUsd(
+      modelId,
+      {
+        uncached_prompt_tokens: uncached,
+        cache_creation_tokens: cacheCreate,
+        cached_tokens: cached,
+        completion_tokens: completion,
+      },
+      pricesMap
+    );
+  }
+
+  return {
+    prompt_tokens: prompt,
+    uncached_prompt_tokens: uncached,
+    cache_creation_tokens: cacheCreate,
+    cached_tokens: cached,
+    completion_tokens: completion,
+    reasoning_tokens: reasoning,
+    billable_non_cached_tokens: billable,
+    total_tokens: total,
+    cache_hit_pct: cacheHitPct,
+    est_cost_usd: estCost,
+  };
+}
+
+function pickRepresentativeTrial(trials) {
+  const completed = trials.filter((t) => t.status === "completed");
+  const pool = completed.length > 0 ? completed : trials;
+  const medWall = computeStats(pool.map((t) => t.wall_s)).median ?? 0;
+  let best = pool[0];
+  let bestDist = Infinity;
+  for (const t of pool) {
+    const dist = Math.abs(t.wall_s - medWall);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = t;
+    }
+  }
+  return best;
+}
+
+async function runCohortForModel({
+  opts,
+  cfg,
+  modelSpec,
+  agentSpecs,
+  selectedTasks,
+  manifest,
+  pricesMap,
+}) {
   const effectiveEffort = opts.effort || modelSpec.effort || cfg.defaults?.effort || "medium";
+  const repeats = Math.max(1, Number(opts.repeats ?? cfg.defaults?.repeats ?? 3));
+  const interleaved =
+    opts.interleaved !== null
+      ? opts.interleaved
+      : agentSpecs.length > 1
+        ? Boolean(cfg.defaults?.interleaved ?? true)
+        : false;
   const enforceEffortInProxy =
     opts.enforceEffort !== null
       ? opts.enforceEffort
       : Boolean(cfg.defaults?.enforce_effort_in_proxy ?? true);
 
-  const slug = sanitizeBranchSlug(`${opts.agent}--${modelSpec.id}--${effectiveEffort}`);
-  const runId = `${slug}-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-  fs.mkdirSync(outDir, { recursive: true });
-  const runTmp = fs.mkdtempSync(path.join(os.tmpdir(), "clust-bench-run-"));
-
   const providerName = opts.provider || cfg.provider?.name || "anthropic";
   const upstreamUrl = opts.upstream || cfg.provider?.upstream || "https://api.anthropic.com";
   const apiKeyEnv = opts.apiKeyEnv || cfg.provider?.api_key_env || "ANTHROPIC_API_KEY";
+  const baselineAgent = opts.baselineAgent || cfg.defaults?.baseline_agent || "clust";
 
-  let proxy = null;
-  let proxyUrl = null;
-  if (!opts.noProxy && upstreamUrl) {
-    const apiKey = apiKeyEnv ? process.env[apiKeyEnv] || "" : "";
-    proxy = new TelemetryProxy({
+  const cohortId = `${sanitizeBranchSlug(modelSpec.id)}-${effectiveEffort}-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  const runTmp = fs.mkdtempSync(path.join(os.tmpdir(), "clust-bench-cohort-"));
+
+  // Per-agent setup
+  const agentStates = new Map();
+  for (const spec of agentSpecs) {
+    const slug = sanitizeBranchSlug(`${spec.name}--${modelSpec.id}--${effectiveEffort}`);
+    const outDir =
+      agentSpecs.length === 1 && opts.singleModelOutDir
+        ? path.resolve(opts.singleModelOutDir)
+        : path.resolve(path.join(opts.baseOutDir, slug));
+    fs.mkdirSync(outDir, { recursive: true });
+
+    let proxy = null;
+    let proxyUrl = null;
+    if (!opts.noProxy && upstreamUrl) {
+      const apiKey = apiKeyEnv ? process.env[apiKeyEnv] || "" : "";
+      proxy = new TelemetryProxy({
+        upstreamUrl,
+        apiKey,
+        logFile: path.join(outDir, "proxy_usage.jsonl"),
+        enforceEffort: enforceEffortInProxy ? effectiveEffort : null,
+      });
+      proxyUrl = await proxy.start();
+    }
+
+    const agentTmp = path.join(runTmp, `agent_${spec.name}`);
+    fs.mkdirSync(agentTmp, { recursive: true });
+
+    const ctx = {
+      agentName: spec.name,
+      binPath: spec.binPath,
+      provider: providerName,
       upstreamUrl,
-      apiKey,
-      logFile: path.join(outDir, "proxy_usage.jsonl"),
-      enforceEffort: enforceEffortInProxy ? effectiveEffort : null,
+      upstreamKind: inferUpstreamKind(providerName, upstreamUrl),
+      model: modelSpec.id,
+      tier: modelSpec.tier || null,
+      effort: effectiveEffort,
+      enforceEffort: enforceEffortInProxy,
+      forceProxy: opts.forceProxy,
+      subagentModels: opts.subagentModels,
+      proxyUrl,
+      apiKeyEnv,
+      runTmp: agentTmp,
+    };
+
+    const baseEnv = spec.adapter.prepareAgent(ctx);
+    agentStates.set(spec.name, {
+      spec,
+      slug,
+      outDir,
+      proxy,
+      proxyUrl,
+      ctx,
+      baseEnv,
+      startedAt: new Date().toISOString(),
+      t0: performance.now(),
+      trialsByTask: new Map(selectedTasks.map((t) => [t.id, []])),
     });
-    proxyUrl = await proxy.start();
   }
 
-  const ctx = {
-    agentName: opts.agent,
-    binPath,
-    provider: providerName,
-    upstreamUrl,
-    upstreamKind: inferUpstreamKind(providerName, upstreamUrl),
-    model: modelSpec.id,
-    tier: modelSpec.tier || null,
-    effort: effectiveEffort,
-    enforceEffort: enforceEffortInProxy,
-    subagentModels: opts.subagentModels,
-    proxyUrl,
-    apiKeyEnv,
-    runTmp,
-  };
-
-  const baseEnv = adapter.prepareAgent(ctx);
-  const benchStartedAt = new Date().toISOString();
-  const benchT0 = performance.now();
-
-  const taskReports = [];
-  const allLatencies = [];
-  const allTtfts = [];
-  const modelAgg = new Map();
-  const toolAgg = new Map();
-  const telemetrySourceSet = new Set();
-
   try {
+    // Build execution schedule: interleaved rotates agents per (trial, task) round
+    const schedule = [];
+    if (interleaved && agentSpecs.length > 1) {
+      for (let trial = 1; trial <= repeats; trial++) {
+        for (let tIdx = 0; tIdx < selectedTasks.length; tIdx++) {
+          const taskDef = selectedTasks[tIdx];
+          for (let aOffset = 0; aOffset < agentSpecs.length; aOffset++) {
+            const aIdx = (trial - 1 + tIdx + aOffset) % agentSpecs.length;
+            schedule.push({ agentName: agentSpecs[aIdx].name, taskDef, trial });
+          }
+        }
+      }
+    } else {
+      for (const spec of agentSpecs) {
+        for (const taskDef of selectedTasks) {
+          for (let trial = 1; trial <= repeats; trial++) {
+            schedule.push({ agentName: spec.name, taskDef, trial });
+          }
+        }
+      }
+    }
+
+    const promptCache = new Map();
     for (const taskDef of selectedTasks) {
       const promptPath = path.join(REPO_ROOT, ...taskDef.promptFile.split("/"));
-      const prompt = fs.readFileSync(promptPath, "utf8");
-      const promptSha = crypto.createHash("sha256").update(prompt, "utf8").digest("hex");
+      const text = fs.readFileSync(promptPath, "utf8");
+      const sha = crypto.createHash("sha256").update(text, "utf8").digest("hex");
+      promptCache.set(taskDef.id, { text, sha });
+    }
 
-      const wsDir = path.join(runTmp, `ws_${taskDef.id}`);
+    for (const step of schedule) {
+      const st = agentStates.get(step.agentName);
+      const { taskDef, trial } = step;
+      const { text: prompt, sha: promptSha } = promptCache.get(taskDef.id);
+      const wsDir = path.join(runTmp, `ws_${st.spec.name}_${taskDef.id}_t${trial}`);
       fs.mkdirSync(wsDir, { recursive: true });
 
-      if (proxy) proxy.setTask(taskDef.id);
+      const proxyKey = `${taskDef.id}#${trial}`;
+      if (st.proxy) st.proxy.setTask(proxyKey);
 
-      const inv = adapter.buildInvocation({ binPath, prompt, ws: wsDir, ctx });
+      const inv = st.spec.adapter.buildInvocation({
+        binPath: st.spec.binPath,
+        prompt,
+        ws: wsDir,
+        ctx: st.ctx,
+      });
       const timeoutMs =
         (opts.timeout || taskDef.timeoutSeconds || cfg.defaults?.timeout_seconds || 600) * 1000;
 
       console.log(
-        `[bench] Running ${opts.agent} | provider=${providerName} | model=${modelSpec.id} | effort=${effectiveEffort} | task="${taskDef.id}" (timeout ${timeoutMs / 1000}s)...`
+        `[bench] [${interleaved && agentSpecs.length > 1 ? "interleaved" : "seq"}] ${st.spec.name} | ${modelSpec.id}@${effectiveEffort} | task=${taskDef.id} | trial ${trial}/${repeats}...`
       );
-      const taskStartedAt = new Date().toISOString();
+
+      const startedAt = new Date().toISOString();
       const proc = await runAgentProcess({
         cmd: inv.cmd,
         args: inv.args,
         cwd: wsDir,
-        env: baseEnv,
+        env: st.baseEnv,
         stdinText: inv.stdin,
         timeoutMs,
       });
-      const taskFinishedAt = new Date().toISOString();
+      const finishedAt = new Date().toISOString();
 
-      const parsedStdout = adapter.parseOutput(proc.stdout, proc.stderr);
-      const proxyData = proxy ? proxy.getTaskSummary(taskDef.id) : null;
+      const parsedStdout = st.spec.adapter.parseOutput(proc.stdout, proc.stderr);
+      const proxyData = st.proxy ? st.proxy.getTaskSummary(proxyKey) : null;
       const usedProxy = Boolean(proxyData && proxyData.events.length > 0);
       const usedAgentJson = Boolean(parsedStdout && parsedStdout.tokens);
 
-      if (usedProxy && usedAgentJson) telemetrySourceSet.add("hybrid");
-      else if (usedProxy) telemetrySourceSet.add("proxy");
-      else if (usedAgentJson) telemetrySourceSet.add("agent_json");
-      else telemetrySourceSet.add("none");
-
-      const tokens = usedProxy
-        ? { ...proxyData.tokens }
+      const rawTokens = usedProxy
+        ? proxyData.tokens
         : usedAgentJson
-          ? { ...parsedStdout.tokens }
-          : {
-              prompt_tokens: 0,
-              uncached_prompt_tokens: 0,
-              cached_tokens: 0,
-              completion_tokens: 0,
-              reasoning_tokens: 0,
-              total_tokens: 0,
-            };
+          ? parsedStdout.tokens
+          : emptyTokenObj();
 
-      let estCost = null;
-      if (Object.keys(pricesMap).length > 0) {
-        estCost = estimateCostUsd(modelSpec.id, tokens, pricesMap);
-      } else if (typeof parsedStdout.cost_usd === "number" && parsedStdout.cost_usd > 0) {
-        estCost = round(parsedStdout.cost_usd, 6);
-      }
-      tokens.est_cost_usd = estCost;
+      const tokens = enrichTokens(
+        rawTokens,
+        modelSpec.id,
+        pricesMap,
+        parsedStdout.cost_usd
+      );
 
       const apiWaitS = usedProxy
         ? proxyData.api_wait_s
@@ -293,55 +480,7 @@ async function runSingleModel({ opts, cfg, modelSpec, outDir, manifest, selected
           : 0;
       const speedupX = proc.wallS > 0 && apiWaitS > 0 ? round(apiWaitS / proc.wallS, 3) : 1;
 
-      if (usedProxy) {
-        for (const ev of proxyData.events) {
-          allLatencies.push(ev.latency_ms);
-          if (ev.ttft_ms !== null && ev.ttft_ms !== undefined) allTtfts.push(ev.ttft_ms);
-        }
-        for (const m of proxyData.byModel) {
-          if (!modelAgg.has(m.model)) {
-            modelAgg.set(m.model, { ...m, est_cost_usd: estCost });
-          } else {
-            const cur = modelAgg.get(m.model);
-            cur.requests += m.requests;
-            cur.prompt_tokens += m.prompt_tokens;
-            cur.cached_tokens += m.cached_tokens;
-            cur.completion_tokens += m.completion_tokens;
-            cur.reasoning_tokens += m.reasoning_tokens;
-            cur.total_tokens += m.total_tokens;
-            cur.api_wait_s += m.api_wait_s;
-            if (estCost !== null) cur.est_cost_usd = round((cur.est_cost_usd || 0) + estCost, 6);
-          }
-        }
-      } else if (usedAgentJson) {
-        if (typeof parsedStdout.ttft_ms === "number") allTtfts.push(parsedStdout.ttft_ms);
-        const mName = parsedStdout.model || modelSpec.id;
-        if (!modelAgg.has(mName)) {
-          modelAgg.set(mName, {
-            model: mName,
-            requests: parsedStdout.turns || 1,
-            prompt_tokens: tokens.prompt_tokens,
-            cached_tokens: tokens.cached_tokens,
-            completion_tokens: tokens.completion_tokens,
-            reasoning_tokens: tokens.reasoning_tokens,
-            total_tokens: tokens.total_tokens,
-            api_wait_s: apiWaitS || proc.wallS,
-            est_cost_usd: estCost,
-          });
-        } else {
-          const cur = modelAgg.get(mName);
-          cur.requests += parsedStdout.turns || 1;
-          cur.prompt_tokens += tokens.prompt_tokens;
-          cur.cached_tokens += tokens.cached_tokens;
-          cur.completion_tokens += tokens.completion_tokens;
-          cur.reasoning_tokens += tokens.reasoning_tokens;
-          cur.total_tokens += tokens.total_tokens;
-          cur.api_wait_s += apiWaitS || proc.wallS;
-          if (estCost !== null) cur.est_cost_usd = round((cur.est_cost_usd || 0) + estCost, 6);
-        }
-      }
-
-      const toolSummary = usedProxy
+      const toolCalls = usedProxy
         ? proxyData.tool_calls
         : {
             emitted: parsedStdout.tool_calls_count || 0,
@@ -352,300 +491,473 @@ async function runSingleModel({ opts, cfg, modelSpec, outDir, manifest, selected
             by_tool: [],
           };
 
-      for (const bt of toolSummary.by_tool) {
-        if (!toolAgg.has(bt.tool)) {
-          toolAgg.set(bt.tool, { ...bt });
-        } else {
-          const cur = toolAgg.get(bt.tool);
-          cur.emitted += bt.emitted;
-          cur.succeeded += bt.succeeded;
-          cur.failed += bt.failed;
-        }
-      }
-
-      const destProjectDir = path.join(outDir, "projects", taskDef.outputSubdir);
+      const stagedTrialDir = path.join(runTmp, `staged_${st.spec.name}_${taskDef.id}_t${trial}`);
       const artifacts = collectWorkspaceArtifacts(
         wsDir,
-        destProjectDir,
+        stagedTrialDir,
         `projects/${taskDef.outputSubdir}`
       );
 
       const status = proc.timedOut ? "timeout" : proc.exitCode === 0 ? "completed" : "failed";
 
-      fs.writeFileSync(
-        path.join(outDir, `task_${taskDef.id}.exit.json`),
-        JSON.stringify(
-          {
-            exitCode: proc.exitCode,
-            timedOut: proc.timedOut,
-            wallS: proc.wallS,
-            stderrTail: proc.stderr.slice(-1000),
-          },
-          null,
-          2
-        )
-      );
-
       console.log(
-        `[bench] -> ${taskDef.id}: ${status} in ${proc.wallS}s | tokens=${tokens.total_tokens} | files=${artifacts.file_count} (${artifacts.total_code_lines} LOC)`
+        `[bench] -> ${st.spec.name}/${taskDef.id} t${trial}: ${status} in ${proc.wallS}s | billable=${tokens.billable_non_cached_tokens} | total=${tokens.total_tokens} | $${tokens.est_cost_usd ?? "?"} | files=${artifacts.file_count}`
       );
 
-      taskReports.push({
-        id: taskDef.id,
-        title: taskDef.title,
-        status,
+      st.trialsByTask.get(taskDef.id).push({
+        trial,
         prompt_sha256: promptSha,
-        timing: {
-          started_at: taskStartedAt,
-          finished_at: taskFinishedAt,
-          wall_s: proc.wallS,
-          api_wait_s: apiWaitS,
-          parallel_speedup_x: speedupX,
-        },
-        process: {
-          exit_code: proc.exitCode,
-          timed_out: proc.timedOut,
-          turns: parsedStdout.turns ?? null,
-        },
+        status,
+        exitCode: proc.exitCode,
+        timedOut: proc.timedOut,
+        turns: parsedStdout.turns ?? null,
+        startedAt,
+        finishedAt,
+        wallS: proc.wallS,
+        apiWaitS,
+        speedupX,
+        ttftMs: parsedStdout.ttft_ms ?? null,
+        parsedModel: parsedStdout.model || modelSpec.id,
+        usedProxy,
+        usedAgentJson,
+        proxyData,
         tokens,
-        api_requests: {
-          count: usedProxy ? proxyData.events.length : parsedStdout.turns || 0,
-          errors: usedProxy ? proxyData.api_errors : 0,
-          timeline: usedProxy ? proxyData.timeline : [],
-        },
-        tool_calls: toolSummary,
+        toolCalls,
         artifacts,
-        quality_evaluation: {
-          status: "pending_ci",
-          score: null,
-          max_score: 100,
-          evaluated_at: null,
-          categories: {},
-          checks: [],
-          static_analysis: {},
-          performance: {},
-        },
+        stagedTrialDir,
+        stderrTail: proc.stderr.slice(-800),
       });
     }
-  } finally {
-    if (proxy) await proxy.stop();
-    fs.rmSync(runTmp, { recursive: true, force: true });
-  }
 
-  const benchFinishedAt = new Date().toISOString();
-  const totalDurationS = round((performance.now() - benchT0) / 1000, 3);
+    // Finalize each agent's benchmark.yaml + REPORT.md
+    for (const st of agentStates.values()) {
+      const benchFinishedAt = new Date().toISOString();
+      const totalDurationS = round((performance.now() - st.t0) / 1000, 3);
 
-  const wallTimes = taskReports.map((t) => t.timing.wall_s);
-  const totalWallS = round(wallTimes.reduce((s, x) => s + x, 0), 3);
-  const totalApiWaitS = round(taskReports.reduce((s, t) => s + t.timing.api_wait_s, 0), 3);
+      const taskReports = [];
+      const allLatencies = [];
+      const allTtfts = [];
+      const allTrialWalls = [];
+      const modelAgg = new Map();
+      const toolAgg = new Map();
+      const telemetrySourceSet = new Set();
 
-  const totalTokensObj = {
-    prompt_tokens: taskReports.reduce((s, t) => s + t.tokens.prompt_tokens, 0),
-    uncached_prompt_tokens: taskReports.reduce((s, t) => s + t.tokens.uncached_prompt_tokens, 0),
-    cached_tokens: taskReports.reduce((s, t) => s + t.tokens.cached_tokens, 0),
-    completion_tokens: taskReports.reduce((s, t) => s + t.tokens.completion_tokens, 0),
-    reasoning_tokens: taskReports.reduce((s, t) => s + t.tokens.reasoning_tokens, 0),
-    total_tokens: taskReports.reduce((s, t) => s + t.tokens.total_tokens, 0),
-  };
+      for (const taskDef of selectedTasks) {
+        const trials = st.trialsByTask.get(taskDef.id) || [];
+        const rep = pickRepresentativeTrial(trials);
 
-  const sumCost = taskReports.reduce(
-    (acc, t) => (typeof t.tokens.est_cost_usd === "number" ? (acc ?? 0) + t.tokens.est_cost_usd : acc),
-    null
-  );
+        // Copy representative trial's generated files into outDir/projects/<taskDef.outputSubdir>
+        const finalProjectDir = path.join(st.outDir, "projects", taskDef.outputSubdir);
+        fs.rmSync(finalProjectDir, { recursive: true, force: true });
+        fs.mkdirSync(finalProjectDir, { recursive: true });
+        if (rep && fs.existsSync(rep.stagedTrialDir)) {
+          fs.cpSync(rep.stagedTrialDir, finalProjectDir, { recursive: true });
+        }
 
-  const byModelArr = Array.from(modelAgg.values()).map((m) => ({
-    ...m,
-    api_wait_s: round(m.api_wait_s, 3),
-    share_pct:
-      totalTokensObj.total_tokens > 0
-        ? round((m.total_tokens / totalTokensObj.total_tokens) * 100, 2)
-        : 0,
-  }));
+        // Compute statistical dispersion across all trials for this task
+        const wallStats = computeStats(trials.map((t) => t.wallS), 3);
+        const apiWaitStats = computeStats(trials.map((t) => t.apiWaitS), 3);
+        const billableStats = computeStats(trials.map((t) => t.tokens.billable_non_cached_tokens), 1);
+        const totalTokStats = computeStats(trials.map((t) => t.tokens.total_tokens), 1);
+        const costStats = computeStats(
+          trials.map((t) => t.tokens.est_cost_usd).filter((c) => typeof c === "number"),
+          6
+        );
 
-  const totalToolEmitted = taskReports.reduce((s, t) => s + t.tool_calls.emitted, 0);
-  const totalToolExecuted = taskReports.reduce((s, t) => s + t.tool_calls.executed, 0);
-  const totalToolSucceeded = taskReports.reduce((s, t) => s + t.tool_calls.succeeded, 0);
-  const totalToolFailed = taskReports.reduce((s, t) => s + t.tool_calls.failed, 0);
-  const totalMalformed = taskReports.reduce((s, t) => s + t.tool_calls.malformed_json, 0);
+        const medPrompt = Math.round(computeStats(trials.map((t) => t.tokens.prompt_tokens), 1).median ?? 0);
+        const medUncached = Math.round(computeStats(trials.map((t) => t.tokens.uncached_prompt_tokens), 1).median ?? 0);
+        const medCacheCreate = Math.round(computeStats(trials.map((t) => t.tokens.cache_creation_tokens), 1).median ?? 0);
+        const medCached = Math.round(computeStats(trials.map((t) => t.tokens.cached_tokens), 1).median ?? 0);
+        const medComp = Math.round(computeStats(trials.map((t) => t.tokens.completion_tokens), 1).median ?? 0);
+        const medReason = Math.round(computeStats(trials.map((t) => t.tokens.reasoning_tokens), 1).median ?? 0);
+        const medBillable = Math.round(billableStats.median ?? 0);
+        const medTotalTok = Math.round(totalTokStats.median ?? 0);
+        const medWall = wallStats.median ?? 0;
+        const medApiWait = apiWaitStats.median ?? 0;
 
-  const langTotals = {};
-  for (const t of taskReports) {
-    for (const f of t.artifacts.files) {
-      if (!langTotals[f.language]) {
-        langTotals[f.language] = { files: 0, lines: 0, code_lines: 0, bytes: 0 };
+        for (const tr of trials) {
+          allTrialWalls.push(tr.wallS);
+          if (tr.usedProxy && tr.usedAgentJson) telemetrySourceSet.add("hybrid");
+          else if (tr.usedProxy) telemetrySourceSet.add("proxy");
+          else if (tr.usedAgentJson) telemetrySourceSet.add("agent_json");
+          else telemetrySourceSet.add("none");
+
+          if (tr.usedProxy && tr.proxyData) {
+            for (const ev of tr.proxyData.events) {
+              allLatencies.push(ev.latency_ms);
+              if (ev.ttft_ms !== null && ev.ttft_ms !== undefined) allTtfts.push(ev.ttft_ms);
+            }
+          } else if (typeof tr.ttftMs === "number") {
+            allTtfts.push(tr.ttftMs);
+          }
+        }
+
+        // Aggregate representative trial's per-model & tool breakdowns (consistent with summary medians)
+        const mName = rep.parsedModel || modelSpec.id;
+        if (!modelAgg.has(mName)) {
+          modelAgg.set(mName, {
+            model: mName,
+            requests: rep.usedProxy ? rep.proxyData.events.length : rep.turns || 1,
+            prompt_tokens: medPrompt,
+            cache_creation_tokens: medCacheCreate,
+            cached_tokens: medCached,
+            completion_tokens: medComp,
+            reasoning_tokens: medReason,
+            billable_non_cached_tokens: medBillable,
+            total_tokens: medTotalTok,
+            api_wait_s: medApiWait || medWall,
+            est_cost_usd: costStats.median,
+          });
+        } else {
+          const cur = modelAgg.get(mName);
+          cur.requests += rep.usedProxy ? rep.proxyData.events.length : rep.turns || 1;
+          cur.prompt_tokens += medPrompt;
+          cur.cache_creation_tokens += medCacheCreate;
+          cur.cached_tokens += medCached;
+          cur.completion_tokens += medComp;
+          cur.reasoning_tokens += medReason;
+          cur.billable_non_cached_tokens += medBillable;
+          cur.total_tokens += medTotalTok;
+          cur.api_wait_s += medApiWait || medWall;
+          if (typeof costStats.median === "number") {
+            cur.est_cost_usd = round((cur.est_cost_usd || 0) + costStats.median, 6);
+          }
+        }
+
+        for (const bt of rep.toolCalls.by_tool) {
+          if (!toolAgg.has(bt.tool)) toolAgg.set(bt.tool, { ...bt });
+          else {
+            const cur = toolAgg.get(bt.tool);
+            cur.emitted += bt.emitted;
+            cur.succeeded += bt.succeeded;
+            cur.failed += bt.failed;
+          }
+        }
+
+        fs.writeFileSync(
+          path.join(st.outDir, `task_${taskDef.id}.exit.json`),
+          JSON.stringify(
+            trials.map((t) => ({
+              trial: t.trial,
+              status: t.status,
+              exitCode: t.exitCode,
+              wallS: t.wallS,
+              stderrTail: t.stderrTail,
+            })),
+            null,
+            2
+          )
+        );
+
+        taskReports.push({
+          id: taskDef.id,
+          title: taskDef.title,
+          status: rep.status,
+          prompt_sha256: rep.prompt_sha256,
+          repeats: trials.length,
+          representative_trial: rep.trial,
+          timing: {
+            started_at: trials[0].startedAt,
+            finished_at: trials[trials.length - 1].finishedAt,
+            wall_s: medWall,
+            api_wait_s: medApiWait,
+            parallel_speedup_x: medWall > 0 && medApiWait > 0 ? round(medApiWait / medWall, 3) : 1,
+          },
+          process: {
+            exit_code: rep.exitCode,
+            timed_out: rep.timedOut,
+            turns: rep.turns,
+          },
+          tokens: {
+            prompt_tokens: medPrompt,
+            uncached_prompt_tokens: medUncached,
+            cache_creation_tokens: medCacheCreate,
+            cached_tokens: medCached,
+            completion_tokens: medComp,
+            reasoning_tokens: medReason,
+            billable_non_cached_tokens: medBillable,
+            total_tokens: medTotalTok,
+            cache_hit_pct: medPrompt > 0 ? round((medCached / medPrompt) * 100, 2) : 0,
+            est_cost_usd: costStats.median,
+          },
+          statistics: {
+            wall_s: wallStats,
+            api_wait_s: apiWaitStats,
+            billable_non_cached_tokens: billableStats,
+            total_tokens: totalTokStats,
+            est_cost_usd: costStats,
+          },
+          trials: trials.map((t) => ({
+            trial: t.trial,
+            status: t.status,
+            exit_code: t.exitCode,
+            timed_out: t.timedOut,
+            turns: t.turns,
+            wall_s: t.wallS,
+            api_wait_s: t.apiWaitS,
+            tokens: t.tokens,
+            tool_calls: t.toolCalls,
+            file_count: t.artifacts.file_count,
+            code_lines: t.artifacts.total_code_lines,
+          })),
+          api_requests: {
+            count: rep.usedProxy ? rep.proxyData.events.length : rep.turns || 0,
+            errors: rep.usedProxy ? rep.proxyData.api_errors : 0,
+            timeline: rep.usedProxy ? rep.proxyData.timeline : [],
+          },
+          tool_calls: rep.toolCalls,
+          artifacts: rep.artifacts,
+          quality_evaluation: {
+            status: "pending_ci",
+            score: null,
+            max_score: 100,
+            evaluated_at: null,
+            categories: {},
+            checks: [],
+            static_analysis: {},
+            performance: {},
+          },
+        });
       }
-      langTotals[f.language].files++;
-      langTotals[f.language].lines += f.lines;
-      langTotals[f.language].code_lines += f.code_lines;
-      langTotals[f.language].bytes += f.bytes;
+
+      const wallMedians = taskReports.map((t) => t.timing.wall_s);
+      const totalWallMedianS = round(wallMedians.reduce((s, x) => s + x, 0), 3);
+      const totalApiWaitS = round(taskReports.reduce((s, t) => s + t.timing.api_wait_s, 0), 3);
+
+      const totalTokensObj = {
+        prompt_tokens: taskReports.reduce((s, t) => s + t.tokens.prompt_tokens, 0),
+        uncached_prompt_tokens: taskReports.reduce((s, t) => s + t.tokens.uncached_prompt_tokens, 0),
+        cache_creation_tokens: taskReports.reduce((s, t) => s + t.tokens.cache_creation_tokens, 0),
+        cached_tokens: taskReports.reduce((s, t) => s + t.tokens.cached_tokens, 0),
+        completion_tokens: taskReports.reduce((s, t) => s + t.tokens.completion_tokens, 0),
+        reasoning_tokens: taskReports.reduce((s, t) => s + t.tokens.reasoning_tokens, 0),
+        billable_non_cached_tokens: taskReports.reduce((s, t) => s + t.tokens.billable_non_cached_tokens, 0),
+        total_tokens: taskReports.reduce((s, t) => s + t.tokens.total_tokens, 0),
+      };
+      totalTokensObj.cache_hit_pct =
+        totalTokensObj.prompt_tokens > 0
+          ? round((totalTokensObj.cached_tokens / totalTokensObj.prompt_tokens) * 100, 2)
+          : 0;
+
+      const sumCost = taskReports.reduce(
+        (acc, t) => (typeof t.tokens.est_cost_usd === "number" ? (acc ?? 0) + t.tokens.est_cost_usd : acc),
+        null
+      );
+
+      const byModelArr = Array.from(modelAgg.values()).map((m) => ({
+        ...m,
+        api_wait_s: round(m.api_wait_s, 3),
+        share_pct:
+          totalTokensObj.total_tokens > 0
+            ? round((m.total_tokens / totalTokensObj.total_tokens) * 100, 2)
+            : 0,
+      }));
+
+      const totalToolEmitted = taskReports.reduce((s, t) => s + t.tool_calls.emitted, 0);
+      const totalToolExecuted = taskReports.reduce((s, t) => s + t.tool_calls.executed, 0);
+      const totalToolSucceeded = taskReports.reduce((s, t) => s + t.tool_calls.succeeded, 0);
+      const totalToolFailed = taskReports.reduce((s, t) => s + t.tool_calls.failed, 0);
+      const totalMalformed = taskReports.reduce((s, t) => s + t.tool_calls.malformed_json, 0);
+
+      const langTotals = {};
+      for (const t of taskReports) {
+        for (const f of t.artifacts.files) {
+          if (!langTotals[f.language]) {
+            langTotals[f.language] = { files: 0, lines: 0, code_lines: 0, bytes: 0 };
+          }
+          langTotals[f.language].files++;
+          langTotals[f.language].lines += f.lines;
+          langTotals[f.language].code_lines += f.code_lines;
+          langTotals[f.language].bytes += f.bytes;
+        }
+      }
+
+      const sortedLat = [...allLatencies].sort((a, b) => a - b);
+      const sortedTtft = [...allTtfts].sort((a, b) => a - b);
+      const telemetrySource = telemetrySourceSet.has("hybrid")
+        ? "hybrid"
+        : telemetrySourceSet.has("proxy")
+          ? "proxy"
+          : telemetrySourceSet.has("agent_json")
+            ? "agent_json"
+            : "none";
+
+      const branchSlug = opts.branch || `agent/${st.slug}`;
+      const overallWallStats = computeStats(allTrialWalls, 3);
+
+      const report = {
+        schema_version: "1.0.0",
+        benchmark: {
+          id: `${st.slug}-${new Date().toISOString().replace(/[:.]/g, "-")}`,
+          suite: manifest.suite,
+          suite_version: manifest.version,
+          started_at: st.startedAt,
+          finished_at: benchFinishedAt,
+          duration_s: totalDurationS,
+          harness_git_sha: gitHeadSha(REPO_ROOT),
+          branch: branchSlug,
+          repeats,
+          execution_order: interleaved && agentSpecs.length > 1 ? "interleaved" : "sequential",
+          interleave_cohort_id: interleaved && agentSpecs.length > 1 ? cohortId : null,
+          baseline_agent: baselineAgent,
+        },
+        agent: {
+          name: st.spec.name,
+          version: st.spec.footprint.version,
+          telemetry_source: telemetrySource,
+          ...(opts.customCmd ? { command_template: opts.customCmd } : {}),
+          model: {
+            primary: modelSpec.id,
+            tier: modelSpec.tier || null,
+            effort: effectiveEffort,
+            effort_enforced_by_proxy: Boolean(st.proxy && enforceEffortInProxy && effectiveEffort !== "off"),
+            subagent_models: opts.subagentModels,
+            provider: providerName,
+          },
+          footprint: {
+            binary_size_mb: st.spec.footprint.binary_size_mb,
+            install_files: st.spec.footprint.install_files,
+            startup_median_ms: st.spec.footprint.startup_median_ms,
+            startup_p95_ms: st.spec.footprint.startup_p95_ms,
+          },
+        },
+        environment: {
+          os: os.platform(),
+          os_release: os.release(),
+          arch: os.arch(),
+          cpu_model: os.cpus()[0]?.model || "unknown",
+          cpu_cores: os.cpus().length,
+          ram_gb: round(os.totalmem() / 1024 ** 3, 2),
+          node_version: process.version,
+          python_version: detectPythonVersion(),
+        },
+        summary: {
+          tasks_total: taskReports.length,
+          tasks_completed: taskReports.filter((t) => t.status === "completed").length,
+          tasks_passed_ci: 0,
+          overall_score: null,
+          max_possible_score: taskReports.length * 100,
+          score_pct: null,
+          tokens_per_quality_point: null,
+          billable_tokens_per_quality_point: null,
+          timing: {
+            total_wall_s: totalWallMedianS,
+            total_wall_s_median: totalWallMedianS,
+            median_wall_s: overallWallStats.median ?? 0,
+            p95_wall_s: round(percentile([...allTrialWalls].sort((a, b) => a - b), 95) ?? 0, 3),
+            total_api_wait_s: totalApiWaitS,
+            parallel_speedup_x:
+              totalWallMedianS > 0 && totalApiWaitS > 0
+                ? round(totalApiWaitS / totalWallMedianS, 3)
+                : 1,
+            wall_s_stats: overallWallStats,
+          },
+          tokens: {
+            ...totalTokensObj,
+            est_cost_usd: sumCost !== null ? round(sumCost, 6) : null,
+            by_model: byModelArr,
+          },
+          api_requests: {
+            count: taskReports.reduce((s, t) => s + t.api_requests.count, 0),
+            errors: taskReports.reduce((s, t) => s + t.api_requests.errors, 0),
+            median_latency_ms: sortedLat.length ? round(computeStats(sortedLat, 1).median, 1) : null,
+            p95_latency_ms: sortedLat.length ? round(percentile(sortedLat, 95), 1) : null,
+            median_ttft_ms: sortedTtft.length ? round(computeStats(sortedTtft, 1).median, 1) : null,
+            p95_ttft_ms: sortedTtft.length ? round(percentile(sortedTtft, 95), 1) : null,
+          },
+          tool_calls: {
+            emitted: totalToolEmitted,
+            executed: totalToolExecuted,
+            succeeded: totalToolSucceeded,
+            failed: totalToolFailed,
+            malformed_json: totalMalformed,
+            success_pct: totalToolExecuted > 0 ? round((totalToolSucceeded / totalToolExecuted) * 100, 2) : null,
+            by_tool: Array.from(toolAgg.values()),
+          },
+          artifacts: {
+            total_files: taskReports.reduce((s, t) => s + t.artifacts.file_count, 0),
+            total_bytes: taskReports.reduce((s, t) => s + t.artifacts.total_bytes, 0),
+            total_lines: taskReports.reduce((s, t) => s + t.artifacts.total_lines, 0),
+            total_code_lines: taskReports.reduce((s, t) => s + t.artifacts.total_code_lines, 0),
+            languages: langTotals,
+          },
+        },
+        tasks: taskReports,
+        security_audit: {
+          passed: true,
+          checked_at: new Date().toISOString(),
+          leaked_agent_source_detected: false,
+          secrets_detected: false,
+          forbidden_files: [],
+          hash_mismatches: [],
+        },
+      };
+
+      const yamlPath = path.join(st.outDir, "benchmark.yaml");
+      fs.writeFileSync(
+        yamlPath,
+        stringifyYaml(report, "Clust Benchmark Report (validated against schemas/benchmark-report.schema.json)"),
+        "utf8"
+      );
+      const audit = auditSubmission({
+        dir: st.outDir,
+        yamlPath,
+        verifyHashes: true,
+        strictLayout: false,
+      });
+      report.security_audit = {
+        passed: audit.passed,
+        checked_at: audit.checked_at,
+        leaked_agent_source_detected: audit.leaked_agent_source_detected,
+        secrets_detected: audit.secrets_detected,
+        forbidden_files: audit.forbidden_files,
+        hash_mismatches: audit.hash_mismatches,
+      };
+
+      fs.writeFileSync(
+        yamlPath,
+        stringifyYaml(report, "Clust Benchmark Report (validated against schemas/benchmark-report.schema.json)"),
+        "utf8"
+      );
+      fs.writeFileSync(path.join(st.outDir, "REPORT.md"), buildReportMarkdown(report), "utf8");
+      console.log(`[bench] Wrote ${yamlPath}`);
+
+      if (opts.publish) {
+        const pub = publishRunBranch({
+          repoDir: REPO_ROOT,
+          runDir: st.outDir,
+          branchName: branchSlug,
+          push: opts.push,
+        });
+        console.log(`[bench] Published branch ${pub.branch} (${pub.commit}) pushed=${pub.pushed}`);
+      }
     }
-  }
-
-  const sortedLat = [...allLatencies].sort((a, b) => a - b);
-  const sortedTtft = [...allTtfts].sort((a, b) => a - b);
-  const telemetrySource =
-    telemetrySourceSet.has("hybrid")
-      ? "hybrid"
-      : telemetrySourceSet.has("proxy")
-        ? "proxy"
-        : telemetrySourceSet.has("agent_json")
-          ? "agent_json"
-          : "none";
-
-  const branchSlug = opts.branch || `agent/${slug}`;
-
-  const report = {
-    schema_version: "1.0.0",
-    benchmark: {
-      id: runId,
-      suite: manifest.suite,
-      suite_version: manifest.version,
-      started_at: benchStartedAt,
-      finished_at: benchFinishedAt,
-      duration_s: totalDurationS,
-      harness_git_sha: gitHeadSha(REPO_ROOT),
-      branch: branchSlug,
-    },
-    agent: {
-      name: opts.agent,
-      version: footprint.version,
-      telemetry_source: telemetrySource,
-      ...(opts.customCmd ? { command_template: opts.customCmd } : {}),
-      model: {
-        primary: modelSpec.id,
-        tier: modelSpec.tier || null,
-        effort: effectiveEffort,
-        effort_enforced_by_proxy: Boolean(proxy && enforceEffortInProxy && effectiveEffort !== "off"),
-        subagent_models: opts.subagentModels,
-        provider: providerName,
-      },
-      footprint: {
-        binary_size_mb: footprint.binary_size_mb,
-        install_files: footprint.install_files,
-        startup_median_ms: footprint.startup_median_ms,
-        startup_p95_ms: footprint.startup_p95_ms,
-      },
-    },
-    environment: {
-      os: os.platform(),
-      os_release: os.release(),
-      arch: os.arch(),
-      cpu_model: os.cpus()[0]?.model || "unknown",
-      cpu_cores: os.cpus().length,
-      ram_gb: round(os.totalmem() / 1024 ** 3, 2),
-      node_version: process.version,
-      python_version: detectPythonVersion(),
-    },
-    summary: {
-      tasks_total: taskReports.length,
-      tasks_completed: taskReports.filter((t) => t.status === "completed").length,
-      tasks_passed_ci: 0,
-      overall_score: null,
-      max_possible_score: taskReports.length * 100,
-      score_pct: null,
-      tokens_per_quality_point: null,
-      timing: {
-        total_wall_s: totalWallS,
-        median_wall_s: round(median(wallTimes), 3),
-        p95_wall_s: round(percentile([...wallTimes].sort((a, b) => a - b), 95) ?? 0, 3),
-        total_api_wait_s: totalApiWaitS,
-        parallel_speedup_x: totalWallS > 0 && totalApiWaitS > 0 ? round(totalApiWaitS / totalWallS, 3) : 1,
-      },
-      tokens: {
-        ...totalTokensObj,
-        est_cost_usd: sumCost !== null ? round(sumCost, 6) : null,
-        by_model: byModelArr,
-      },
-      api_requests: {
-        count: taskReports.reduce((s, t) => s + t.api_requests.count, 0),
-        errors: taskReports.reduce((s, t) => s + t.api_requests.errors, 0),
-        median_latency_ms: sortedLat.length ? round(median(sortedLat), 1) : null,
-        p95_latency_ms: sortedLat.length ? round(percentile(sortedLat, 95), 1) : null,
-        median_ttft_ms: sortedTtft.length ? round(median(sortedTtft), 1) : null,
-        p95_ttft_ms: sortedTtft.length ? round(percentile(sortedTtft, 95), 1) : null,
-      },
-      tool_calls: {
-        emitted: totalToolEmitted,
-        executed: totalToolExecuted,
-        succeeded: totalToolSucceeded,
-        failed: totalToolFailed,
-        malformed_json: totalMalformed,
-        success_pct: totalToolExecuted > 0 ? round((totalToolSucceeded / totalToolExecuted) * 100, 2) : null,
-        by_tool: Array.from(toolAgg.values()),
-      },
-      artifacts: {
-        total_files: taskReports.reduce((s, t) => s + t.artifacts.file_count, 0),
-        total_bytes: taskReports.reduce((s, t) => s + t.artifacts.total_bytes, 0),
-        total_lines: taskReports.reduce((s, t) => s + t.artifacts.total_lines, 0),
-        total_code_lines: taskReports.reduce((s, t) => s + t.artifacts.total_code_lines, 0),
-        languages: langTotals,
-      },
-    },
-    tasks: taskReports,
-    security_audit: {
-      passed: true,
-      checked_at: new Date().toISOString(),
-      leaked_agent_source_detected: false,
-      secrets_detected: false,
-      forbidden_files: [],
-      hash_mismatches: [],
-    },
-  };
-
-  const yamlPath = path.join(outDir, "benchmark.yaml");
-  fs.writeFileSync(
-    yamlPath,
-    stringifyYaml(report, "Clust Benchmark Report (validated against schemas/benchmark-report.schema.json)"),
-    "utf8"
-  );
-  const audit = auditSubmission({
-    dir: outDir,
-    yamlPath,
-    verifyHashes: true,
-    strictLayout: false,
-  });
-  report.security_audit = {
-    passed: audit.passed,
-    checked_at: audit.checked_at,
-    leaked_agent_source_detected: audit.leaked_agent_source_detected,
-    secrets_detected: audit.secrets_detected,
-    forbidden_files: audit.forbidden_files,
-    hash_mismatches: audit.hash_mismatches,
-  };
-
-  fs.writeFileSync(
-    yamlPath,
-    stringifyYaml(report, "Clust Benchmark Report (validated against schemas/benchmark-report.schema.json)"),
-    "utf8"
-  );
-  fs.writeFileSync(path.join(outDir, "REPORT.md"), buildReportMarkdown(report), "utf8");
-
-  console.log(`[bench] Wrote ${yamlPath}`);
-
-  if (opts.publish) {
-    const pub = publishRunBranch({
-      repoDir: REPO_ROOT,
-      runDir: outDir,
-      branchName: branchSlug,
-      push: opts.push,
-    });
-    console.log(`[bench] Published branch ${pub.branch} (${pub.commit}) pushed=${pub.pushed}`);
+  } finally {
+    for (const st of agentStates.values()) {
+      if (st.proxy) await st.proxy.stop();
+    }
+    fs.rmSync(runTmp, { recursive: true, force: true });
   }
 }
 
 async function cmdRun(args) {
   const opts = {
     configPath: DEFAULT_CONFIG_PATH,
-    agent: "clust",
+    agents: null,
+    agent: null,
     provider: null,
     upstream: null,
     apiKeyEnv: null,
     model: null,
     models: null,
     effort: null,
+    repeats: null,
+    interleaved: null,
     enforceEffort: null,
+    forceProxy: false,
     noProxy: false,
     allowNonDefaultProvider: false,
+    baselineAgent: null,
     subagentModels: [],
     tasks: null,
     timeout: null,
@@ -661,6 +973,7 @@ async function cmdRun(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--config") opts.configPath = path.resolve(args[++i]);
+    else if (a === "--agents") opts.agents = args[++i].split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--agent") opts.agent = args[++i];
     else if (a === "--provider") opts.provider = args[++i];
     else if (a === "--upstream") opts.upstream = args[++i];
@@ -668,10 +981,15 @@ async function cmdRun(args) {
     else if (a === "--model") opts.model = args[++i];
     else if (a === "--models") opts.models = args[++i].split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--effort") opts.effort = args[++i];
+    else if (a === "--repeats") opts.repeats = Number(args[++i]);
+    else if (a === "--interleaved") opts.interleaved = true;
+    else if (a === "--no-interleaved") opts.interleaved = false;
     else if (a === "--enforce-effort") opts.enforceEffort = true;
     else if (a === "--no-enforce-effort") opts.enforceEffort = false;
+    else if (a === "--force-proxy") opts.forceProxy = true;
     else if (a === "--no-proxy") opts.noProxy = true;
     else if (a === "--allow-non-default-provider") opts.allowNonDefaultProvider = true;
+    else if (a === "--baseline") opts.baselineAgent = args[++i];
     else if (a === "--subagent-models") opts.subagentModels = args[++i].split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--tasks") opts.tasks = new Set(args[++i].split(",").map((s) => s.trim()).filter(Boolean));
     else if (a === "--timeout") opts.timeout = Number(args[++i]);
@@ -702,6 +1020,7 @@ async function cmdRun(args) {
     }
   }
 
+  const agentList = opts.agents?.length ? opts.agents : [opts.agent || "clust"];
   const cfgModelMap = new Map((cfg.models || []).map((m) => [m.id, m]));
   let selectedModels;
   if (opts.model) {
@@ -717,8 +1036,8 @@ async function cmdRun(args) {
     ];
   }
 
-  if (opts.branch && selectedModels.length > 1) {
-    throw new Error("--branch can only be used when running a single --model; multi-model runs auto-name each branch.");
+  if (opts.branch && (selectedModels.length > 1 || agentList.length > 1)) {
+    throw new Error("--branch can only be used for a single agent + single model run.");
   }
 
   const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "tasks", "manifest.json"), "utf8"));
@@ -729,33 +1048,35 @@ async function cmdRun(args) {
     throw new Error("No matching tasks selected");
   }
 
-  const adapter = resolveAdapter(opts.agent, opts.customCmd);
-  const binPath = adapter.resolveBin(opts.binPath);
-  if (!binPath) {
-    throw new Error(`Executable for agent "${opts.agent}" not found on PATH`);
-  }
-
-  const pricesMap = loadPrices(opts.prices);
-  const footprint = measureFootprint(binPath);
-
-  for (const modelSpec of selectedModels) {
-    const eff = opts.effort || modelSpec.effort || cfg.defaults?.effort || "medium";
-    const slug = sanitizeBranchSlug(`${opts.agent}--${modelSpec.id}--${eff}`);
-    const modelOutDir =
-      selectedModels.length === 1
-        ? path.resolve(opts.outDir || path.join(REPO_ROOT, ".tmp", "runs", slug))
-        : path.resolve(path.join(opts.outDir || path.join(REPO_ROOT, ".tmp", "runs"), slug));
-
-    await runSingleModel({
-      opts,
-      cfg,
-      modelSpec,
-      outDir: modelOutDir,
-      manifest,
-      selectedTasks,
+  const agentSpecs = agentList.map((name) => {
+    const adapter = resolveAdapter(name, agentList.length === 1 ? opts.customCmd : null);
+    const binPath = adapter.resolveBin(agentList.length === 1 ? opts.binPath : null);
+    if (!binPath) {
+      throw new Error(`Executable for agent "${name}" not found on PATH`);
+    }
+    return {
+      name,
       adapter,
       binPath,
-      footprint,
+      footprint: measureFootprint(binPath),
+    };
+  });
+
+  const pricesMap = loadPrices(cfg, opts.prices);
+  const baseOutDir = path.resolve(opts.outDir || path.join(REPO_ROOT, ".tmp", "runs"));
+
+  for (const modelSpec of selectedModels) {
+    await runCohortForModel({
+      opts: {
+        ...opts,
+        baseOutDir,
+        singleModelOutDir: selectedModels.length === 1 && agentSpecs.length === 1 ? opts.outDir : null,
+      },
+      cfg,
+      modelSpec,
+      agentSpecs,
+      selectedTasks,
+      manifest,
       pricesMap,
     });
   }
@@ -779,12 +1100,16 @@ function cmdLeaderboard(args) {
   let inputDir = null;
   let outMd = "LEADERBOARD.md";
   let outYaml = "leaderboard.yaml";
+  let baseline = "clust";
+  let sortBy = "score";
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--dir") inputDir = args[++i];
     else if (args[i] === "--out-md") outMd = args[++i];
     else if (args[i] === "--out-yaml") outYaml = args[++i];
+    else if (args[i] === "--baseline") baseline = args[++i];
+    else if (args[i] === "--sort-by") sortBy = args[++i];
   }
-  const res = generateLeaderboard({ repoDir: REPO_ROOT, inputDir, outMd, outYaml });
+  const res = generateLeaderboard({ repoDir: REPO_ROOT, inputDir, outMd, outYaml, baseline, sortBy });
   console.log(`Leaderboard generated (${res.count} entries) -> ${res.outMd}`);
 }
 
@@ -810,9 +1135,9 @@ async function main() {
     console.log(`clust-benchmark CLI
 
 Commands:
-  run         --agent <name> [--model <id> | --models <a,b>] [--effort medium] [--config benchmark.config.yaml] [--out-dir <dir>] [--publish] [--push]
+  run         --agents <a,b,c> [--models claude-sonnet-5-5,claude-haiku-5-5] [--effort medium] [--repeats 3] [--interleaved] [--publish] [--push]
   publish     --run-dir <dir> [--branch <agent/...>] [--push]
-  leaderboard [--dir <dir>] [--out-md LEADERBOARD.md] [--out-yaml leaderboard.yaml]
+  leaderboard [--dir <dir>] [--baseline clust] [--sort-by score|cost|billable_tokens|time] [--out-md LEADERBOARD.md] [--out-yaml leaderboard.yaml]
   guard       --dir <dir> [--yaml <file>] [--verify-hashes] [--no-strict-layout]
 `);
     process.exit(0);

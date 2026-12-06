@@ -41,23 +41,35 @@ def build_step_summary(report: dict[str, Any]) -> str:
     agent = report["agent"]
     model = agent["model"]
     summary = report["summary"]
+    tok = summary["tokens"]
     effort = model.get("effort", "medium")
     provider = model.get("provider", "anthropic")
+    repeats = report["benchmark"].get("repeats", 1)
+    order = report["benchmark"].get("execution_order", "sequential")
+    billable = tok.get("billable_non_cached_tokens", tok.get("uncached_prompt_tokens", 0) + tok.get("completion_tokens", 0))
+    cache_pct = tok.get("cache_hit_pct", 0)
+    cost = tok.get("est_cost_usd")
+    cost_str = f"${cost:.4f}" if isinstance(cost, (int, float)) else "—"
+
     lines = [
-        f"## Clust Benchmark CI Scorecard — `{agent['name']}` (`{provider}` / `{model['primary']}` @ `{effort}`)",
+        f"## Clust Benchmark CI Scorecard — `{agent['name']}` (`{provider}` / `{model['primary']}` @ `{effort}`, `{repeats}x {order}`)",
         "",
         f"**Overall Score:** `{summary['overall_score']} / {summary['max_possible_score']}` (`{summary['score_pct']}%`)  ",
         f"**Tasks Passed (>=70/100):** `{summary['tasks_passed_ci']} / {summary['tasks_total']}`  ",
-        f"**Total Tokens:** `{summary['tokens']['total_tokens']:,}` | **Tokens / Quality Point:** `{summary.get('tokens_per_quality_point')}` | **Total Wall Time:** `{summary['timing']['total_wall_s']}s`",
+        f"**Non-Cached + Output Tokens:** `{billable:,}` | **Total Tokens (Cache %):** `{tok['total_tokens']:,}` (`{cache_pct}%`) | **Est. Cost:** `{cost_str}` | **Median Wall (Sum):** `{summary['timing']['total_wall_s']}s`",
         "",
-        "| Task | Status | Score | Categories | Wall (s) | Tokens | Code LOC |",
-        "|---|---|---|---|---|---|---|",
+        "| Task | Status | Score | Categories | Wall (s) | Non-Cached+Out | Total Tokens | Cost (USD) | Code LOC |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for t in report["tasks"]:
         qe = t["quality_evaluation"]
         cats = ", ".join(f"{k}: {v['score']}/{v['max']}" for k, v in (qe.get("categories") or {}).items()) or "—"
+        ttok = t["tokens"]
+        tbill = ttok.get("billable_non_cached_tokens", ttok.get("uncached_prompt_tokens", 0) + ttok.get("completion_tokens", 0))
+        tcost = ttok.get("est_cost_usd")
+        tcost_str = f"${tcost:.4f}" if isinstance(tcost, (int, float)) else "—"
         lines.append(
-            f"| `{t['id']}` | {t['status']} | **{qe['score']} / {qe['max_score']}** | {cats} | {t['timing']['wall_s']} | {t['tokens']['total_tokens']:,} | {t['artifacts']['total_code_lines']} |"
+            f"| `{t['id']}` | {t['status']} | **{qe['score']} / {qe['max_score']}** | {cats} | {t['timing']['wall_s']} | {tbill:,} | {ttok['total_tokens']:,} | {tcost_str} | {t['artifacts']['total_code_lines']} |"
         )
     lines.append("")
     lines.append("### Detailed Checks")
@@ -121,6 +133,13 @@ def main() -> int:
     total_score = round(total_score, 2)
     max_possible = round(max_possible, 2)
     total_tokens = int(report["summary"]["tokens"]["total_tokens"])
+    billable_tokens = int(
+        report["summary"]["tokens"].get(
+            "billable_non_cached_tokens",
+            report["summary"]["tokens"].get("uncached_prompt_tokens", 0)
+            + report["summary"]["tokens"].get("completion_tokens", 0),
+        )
+    )
 
     report["summary"]["tasks_passed_ci"] = passed_ci
     report["summary"]["overall_score"] = total_score
@@ -128,6 +147,9 @@ def main() -> int:
     report["summary"]["score_pct"] = round((total_score / max_possible) * 100.0, 2) if max_possible > 0 else 0.0
     report["summary"]["tokens_per_quality_point"] = (
         round(total_tokens / total_score, 2) if total_score > 0 else None
+    )
+    report["summary"]["billable_tokens_per_quality_point"] = (
+        round(billable_tokens / total_score, 2) if total_score > 0 else None
     )
 
     schema = json.loads(Path(args.schema).read_text(encoding="utf-8"))

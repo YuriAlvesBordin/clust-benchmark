@@ -10,8 +10,9 @@ import { parseYaml, stringifyYaml } from "../harness/yaml.mjs";
 import { TelemetryProxy, classifyToolResult } from "../harness/proxy.mjs";
 import { collectWorkspaceArtifacts } from "../harness/collector.mjs";
 import { auditSubmission } from "../evaluators/security_guard.mjs";
-import { ClaudeCodeAdapter } from "../harness/adapters.mjs";
-import { loadBenchmarkConfig } from "../harness/cli.mjs";
+import { BUILTIN_ADAPTERS, ClaudeCodeAdapter, resolveAdapter } from "../harness/adapters.mjs";
+import { computeStats, estimateCostUsd, loadBenchmarkConfig } from "../harness/cli.mjs";
+import { generateLeaderboard } from "../harness/leaderboard.mjs";
 
 test("yaml roundtrip handles nested objects, lists, multiline strings, and special scalars", () => {
   const obj = {
@@ -34,12 +35,15 @@ test("yaml roundtrip handles nested objects, lists, multiline strings, and speci
   assert.deepEqual(parsed, obj);
 });
 
-test("benchmark.config.yaml defaults to single-provider Anthropic Sonnet + Haiku at medium effort", () => {
+test("benchmark.config.yaml defaults to single-provider Anthropic Sonnet + Haiku, medium effort, repeats=3", () => {
   const cfg = loadBenchmarkConfig();
   assert.equal(cfg.provider.name, "anthropic");
   assert.equal(cfg.provider.enforce_single_provider, true);
   assert.equal(cfg.defaults.effort, "medium");
   assert.equal(cfg.defaults.enforce_effort_in_proxy, true);
+  assert.equal(cfg.defaults.repeats, 3);
+  assert.equal(cfg.defaults.interleaved, true);
+  assert.equal(cfg.defaults.baseline_agent, "clust");
   assert.deepEqual(
     cfg.models.map((m) => [m.id, m.effort]),
     [
@@ -47,6 +51,49 @@ test("benchmark.config.yaml defaults to single-provider Anthropic Sonnet + Haiku
       ["claude-haiku-5-5", "medium"],
     ]
   );
+  assert.equal(cfg.pricing_usd_per_1m["claude-sonnet-5-5"].output, 15.0);
+});
+
+test("all 9 built-in adapters resolve and build valid invocations", () => {
+  const expected = ["clust", "claude-code", "cline", "gemini-cli", "gemini", "hermes", "codex", "opencode", "aider", "goose"];
+  for (const name of expected) {
+    assert.ok(BUILTIN_ADAPTERS[name], `Missing adapter ${name}`);
+    const adapter = resolveAdapter(name);
+    const inv = adapter.buildInvocation({
+      binPath: name,
+      prompt: "Build tetris",
+      ws: "/tmp/ws",
+      ctx: { model: "claude-sonnet-5-5", effort: "medium", provider: "anthropic" },
+    });
+    assert.ok(inv.cmd);
+    assert.ok(Array.isArray(inv.args));
+  }
+});
+
+test("computeStats and estimateCostUsd compute accurate dispersion and USD cost", () => {
+  const stats = computeStats([10, 20, 30, 40]);
+  assert.equal(stats.median, 25);
+  assert.equal(stats.mean, 25);
+  assert.equal(stats.min, 10);
+  assert.equal(stats.max, 40);
+  assert.equal(stats.p25, 17.5);
+  assert.equal(stats.p75, 32.5);
+  assert.equal(stats.iqr, 15);
+  assert.ok(Math.abs(stats.stddev - 12.91) < 0.01);
+
+  const cfg = loadBenchmarkConfig();
+  const cost = estimateCostUsd(
+    "claude-sonnet-5-5",
+    {
+      uncached_prompt_tokens: 1_000_000,
+      cache_creation_tokens: 500_000,
+      cached_tokens: 1_000_000,
+      completion_tokens: 100_000,
+    },
+    cfg.pricing_usd_per_1m
+  );
+  // 500k*3 + 500k*3.75 + 1M*0.30 + 100k*15 = 1.5 + 1.875 + 0.30 + 1.5 = 5.175
+  assert.equal(cost, 5.175);
 });
 
 test("ClaudeCodeAdapter enforces --effort flag and parses Anthropic JSON telemetry", () => {
@@ -83,10 +130,64 @@ test("ClaudeCodeAdapter enforces --effort flag and parses Anthropic JSON telemet
   assert.equal(parsed.api_wait_s, 1.5);
   assert.equal(parsed.ttft_ms, 420);
   assert.equal(parsed.tokens.prompt_tokens, 350);
+  assert.equal(parsed.tokens.cache_creation_tokens, 50);
   assert.equal(parsed.tokens.cached_tokens, 200);
   assert.equal(parsed.tokens.completion_tokens, 40);
+  assert.equal(parsed.tokens.billable_non_cached_tokens, 190);
   assert.equal(parsed.tokens.reasoning_tokens, 15);
   assert.equal(parsed.tokens.total_tokens, 390);
+});
+
+test("generateLeaderboard computes Clust-relative percentages and handles missing baseline", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-lb-test-"));
+  try {
+    const makeReport = (agent, model, score, wallS, billable, total, cost) => ({
+      benchmark: { branch: `agent/${agent}--${model}--medium`, repeats: 3, execution_order: "interleaved" },
+      agent: { name: agent, model: { primary: model, provider: "anthropic", effort: "medium" } },
+      summary: {
+        overall_score: score,
+        max_possible_score: 300,
+        timing: { total_wall_s: wallS, total_wall_s_median: wallS, wall_s_stats: { iqr: 1.2 } },
+        tokens: {
+          prompt_tokens: total - 1000,
+          uncached_prompt_tokens: billable - 1000,
+          cached_tokens: total - billable,
+          completion_tokens: 1000,
+          billable_non_cached_tokens: billable,
+          total_tokens: total,
+          cache_hit_pct: 50,
+          est_cost_usd: cost,
+        },
+        tool_calls: { success_pct: 98 },
+      },
+      tasks: [
+        { id: "ascii-tetris", quality_evaluation: { score: score / 3 } },
+        { id: "conway-life", quality_evaluation: { score: score / 3 } },
+        { id: "liquid-sim", quality_evaluation: { score: score / 3 } },
+      ],
+    });
+
+    fs.writeFileSync(path.join(tmpDir, "clust.yaml"), stringifyYaml(makeReport("clust", "claude-sonnet-5-5", 270, 100, 10000, 20000, 0.2)));
+    fs.writeFileSync(path.join(tmpDir, "claude.yaml"), stringifyYaml(makeReport("claude-code", "claude-sonnet-5-5", 270, 140, 15000, 40000, 0.3)));
+    fs.writeFileSync(path.join(tmpDir, "haiku.yaml"), stringifyYaml(makeReport("claude-code", "claude-haiku-5-5", 240, 80, 12000, 30000, 0.1)));
+
+    const res = generateLeaderboard({
+      repoDir: tmpDir,
+      inputDir: tmpDir,
+      outMd: "LB.md",
+      outYaml: "LB.yaml",
+      baseline: "clust",
+    });
+
+    const sonnetClaude = res.rows.find((r) => r.agent === "claude-code" && r.model === "claude-sonnet-5-5");
+    const haikuClaude = res.rows.find((r) => r.agent === "claude-code" && r.model === "claude-haiku-5-5");
+    assert.equal(sonnetClaude.time_vs_baseline_pct, 40);
+    assert.equal(sonnetClaude.billable_tokens_vs_baseline_pct, 50);
+    assert.equal(sonnetClaude.cost_vs_baseline_pct, 50);
+    assert.equal(haikuClaude.time_vs_baseline_pct, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("classifyToolResult catches errors while ignoring numbered source listings", () => {
@@ -152,8 +253,10 @@ test("TelemetryProxy injects Anthropic medium effort, parses Anthropic SSE, and 
     assert.equal(summary.effort_enforced, true);
     assert.equal(summary.events[0].effective_effort, "medium");
     assert.equal(summary.tokens.prompt_tokens, 170);
+    assert.equal(summary.tokens.cache_creation_tokens, 20);
     assert.equal(summary.tokens.cached_tokens, 100);
     assert.equal(summary.tokens.completion_tokens, 30);
+    assert.equal(summary.tokens.billable_non_cached_tokens, 100);
     assert.equal(summary.tokens.reasoning_tokens, 12);
     assert.equal(summary.tokens.total_tokens, 200);
     assert.equal(summary.tool_calls.emitted, 1);

@@ -41,12 +41,20 @@ export function buildReportMarkdown(report) {
   const lines = [];
   const effort = report.agent?.model?.effort || "medium";
   const provider = report.agent?.model?.provider || "anthropic";
+  const repeats = report.benchmark?.repeats ?? 1;
+  const order = report.benchmark?.execution_order || "sequential";
+  const tok = report.summary?.tokens || {};
+  const billable = tok.billable_non_cached_tokens ?? ((tok.uncached_prompt_tokens || 0) + (tok.completion_tokens || 0));
+  const cachePct = tok.cache_hit_pct ?? 0;
+  const costUsd = typeof tok.est_cost_usd === "number" ? `$${tok.est_cost_usd.toFixed(4)}` : "—";
+
   lines.push(`# Benchmark Report: ${report.agent.name} (${report.agent.model.primary} @ ${effort})`);
   lines.push("");
   lines.push(`- **Benchmark ID**: \`${report.benchmark.id}\``);
   lines.push(`- **Branch**: \`${report.benchmark.branch || "unassigned"}\``);
   lines.push(`- **Provider**: \`${provider}\``);
   lines.push(`- **Effort**: \`${effort}\` (proxy enforced: \`${Boolean(report.agent?.model?.effort_enforced_by_proxy)}\`)`);
+  lines.push(`- **Repeats / Order**: \`${repeats}x\` (\`${order}\`)`);
   lines.push(`- **Agent Version**: \`${report.agent.version}\``);
   lines.push(`- **Telemetry Source**: \`${report.agent.telemetry_source}\``);
   lines.push(`- **Started**: ${report.benchmark.started_at}`);
@@ -58,24 +66,29 @@ export function buildReportMarkdown(report) {
   lines.push("| Metric | Value |");
   lines.push("|---|---|");
   lines.push(`| Tasks Completed | ${report.summary.tasks_completed} / ${report.summary.tasks_total} |`);
-  lines.push(`| Total Wall Time | ${report.summary.timing.total_wall_s}s |`);
+  lines.push(`| Median Wall Time (Sum) | ${report.summary.timing.total_wall_s}s (per-task IQR: ${report.summary.timing.wall_s_stats?.iqr ?? "—"}s) |`);
   lines.push(`| Total API Wait Time | ${report.summary.timing.total_api_wait_s}s |`);
-  lines.push(`| Total Tokens | ${report.summary.tokens.total_tokens.toLocaleString("en-US")} |`);
-  lines.push(`| Prompt / Cached / Completion | ${report.summary.tokens.prompt_tokens.toLocaleString("en-US")} / ${report.summary.tokens.cached_tokens.toLocaleString("en-US")} / ${report.summary.tokens.completion_tokens.toLocaleString("en-US")} |`);
+  lines.push(`| Non-Cached + Output Tokens | ${billable.toLocaleString("en-US")} |`);
+  lines.push(`| Total Tokens (Cache Hit %) | ${(tok.total_tokens || 0).toLocaleString("en-US")} (${cachePct}%) |`);
+  lines.push(`| Estimated Cost (USD) | ${costUsd} |`);
   lines.push(`| Tool Calls (Succeeded / Executed) | ${report.summary.tool_calls.succeeded} / ${report.summary.tool_calls.executed} (emitted: ${report.summary.tool_calls.emitted}) |`);
   lines.push(`| Generated Files / Code Lines | ${report.summary.artifacts.total_files} files / ${report.summary.artifacts.total_code_lines} LOC |`);
   lines.push("");
   lines.push("## Per-Task Breakdown");
   lines.push("");
-  lines.push("| Task | Status | Wall (s) | Turns | Tokens | Files | Code LOC | CI Score |");
-  lines.push("|---|---|---|---|---|---|---|---|");
+  lines.push("| Task | Status | Wall Median (IQR) | Turns | Non-Cached+Out | Total Tokens | Cost (USD) | Code LOC | CI Score |");
+  lines.push("|---|---|---|---|---|---|---|---|---|");
   for (const t of report.tasks) {
     const scoreStr =
       t.quality_evaluation?.score !== null && t.quality_evaluation?.score !== undefined
         ? `${t.quality_evaluation.score}/${t.quality_evaluation.max_score}`
         : t.quality_evaluation?.status || "pending_ci";
+    const tBill = t.tokens.billable_non_cached_tokens ?? ((t.tokens.uncached_prompt_tokens || 0) + (t.tokens.completion_tokens || 0));
+    const tIqr = t.statistics?.wall_s?.iqr;
+    const wallStr = tIqr !== undefined && tIqr !== null ? `${t.timing.wall_s}s (±${tIqr})` : `${t.timing.wall_s}s`;
+    const tCost = typeof t.tokens.est_cost_usd === "number" ? `$${t.tokens.est_cost_usd.toFixed(4)}` : "—";
     lines.push(
-      `| \`${t.id}\` | ${t.status} | ${t.timing.wall_s} | ${t.process.turns ?? "-"} | ${t.tokens.total_tokens.toLocaleString("en-US")} | ${t.artifacts.file_count} | ${t.artifacts.total_code_lines} | ${scoreStr} |`
+      `| \`${t.id}\` | ${t.status} | ${wallStr} | ${t.process.turns ?? "-"} | ${tBill.toLocaleString("en-US")} | ${t.tokens.total_tokens.toLocaleString("en-US")} | ${tCost} | ${t.artifacts.total_code_lines} | ${scoreStr} |`
     );
   }
   lines.push("");

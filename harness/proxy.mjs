@@ -162,10 +162,12 @@ function parseUsageFromOpenAI(obj) {
   const total = Number(u.total_tokens ?? prompt + completion);
   return {
     prompt_tokens: prompt,
+    cache_creation_tokens: 0,
     cached_tokens: cached,
     uncached_prompt_tokens: Math.max(0, prompt - cached),
     completion_tokens: completion,
     reasoning_tokens: reasoning,
+    billable_non_cached_tokens: Math.max(0, prompt - cached) + completion,
     total_tokens: total,
   };
 }
@@ -250,12 +252,15 @@ function parseSseAndJsonResponse(rawBuffer, apiKind) {
     if (apiKind === "anthropic") {
       const prompt = anthropicInputUsage.input + anthropicInputUsage.cacheRead + anthropicInputUsage.cacheCreate;
       const completion = anthropicInputUsage.output;
+      const uncached = anthropicInputUsage.input + anthropicInputUsage.cacheCreate;
       usage = {
         prompt_tokens: prompt,
+        cache_creation_tokens: anthropicInputUsage.cacheCreate,
         cached_tokens: anthropicInputUsage.cacheRead,
-        uncached_prompt_tokens: anthropicInputUsage.input + anthropicInputUsage.cacheCreate,
+        uncached_prompt_tokens: uncached,
         completion_tokens: completion,
         reasoning_tokens: anthropicInputUsage.thinking,
+        billable_non_cached_tokens: uncached + completion,
         total_tokens: prompt + completion,
       };
     }
@@ -287,12 +292,15 @@ function parseSseAndJsonResponse(rawBuffer, apiKind) {
       const completion = Number(u.output_tokens || 0);
       const thinking = extractAnthropicThinking(u);
       const prompt = input + cacheRead + cacheCreate;
+      const uncached = input + cacheCreate;
       usage = {
         prompt_tokens: prompt,
+        cache_creation_tokens: cacheCreate,
         cached_tokens: cacheRead,
-        uncached_prompt_tokens: input + cacheCreate,
+        uncached_prompt_tokens: uncached,
         completion_tokens: completion,
         reasoning_tokens: thinking,
+        billable_non_cached_tokens: uncached + completion,
         total_tokens: prompt + completion,
       };
       if (Array.isArray(obj.content)) {
@@ -488,10 +496,12 @@ export class TelemetryProxy {
             const parsed = parseSseAndJsonResponse(Buffer.concat(respChunks), apiKind);
             const usage = parsed.usage || {
               prompt_tokens: 0,
+              cache_creation_tokens: 0,
               cached_tokens: 0,
               uncached_prompt_tokens: 0,
               completion_tokens: 0,
               reasoning_tokens: 0,
+              billable_non_cached_tokens: 0,
               total_tokens: 0,
             };
 
@@ -563,9 +573,11 @@ export class TelemetryProxy {
     const tokens = {
       prompt_tokens: 0,
       uncached_prompt_tokens: 0,
+      cache_creation_tokens: 0,
       cached_tokens: 0,
       completion_tokens: 0,
       reasoning_tokens: 0,
+      billable_non_cached_tokens: 0,
       total_tokens: 0,
     };
 
@@ -579,9 +591,12 @@ export class TelemetryProxy {
     const timeline = events.map((ev, idx) => {
       tokens.prompt_tokens += ev.prompt_tokens;
       tokens.uncached_prompt_tokens += ev.uncached_prompt_tokens;
+      tokens.cache_creation_tokens += ev.cache_creation_tokens || 0;
       tokens.cached_tokens += ev.cached_tokens;
       tokens.completion_tokens += ev.completion_tokens;
       tokens.reasoning_tokens += ev.reasoning_tokens;
+      tokens.billable_non_cached_tokens +=
+        ev.billable_non_cached_tokens ?? (ev.uncached_prompt_tokens + ev.completion_tokens);
       tokens.total_tokens += ev.total_tokens;
       apiWaitMs += ev.latency_ms;
       if (ev.status >= 400) errors++;
@@ -592,9 +607,11 @@ export class TelemetryProxy {
           model: ev.model,
           requests: 0,
           prompt_tokens: 0,
+          cache_creation_tokens: 0,
           cached_tokens: 0,
           completion_tokens: 0,
           reasoning_tokens: 0,
+          billable_non_cached_tokens: 0,
           total_tokens: 0,
           api_wait_s: 0,
         });
@@ -602,9 +619,12 @@ export class TelemetryProxy {
       const m = byModel.get(ev.model);
       m.requests++;
       m.prompt_tokens += ev.prompt_tokens;
+      m.cache_creation_tokens += ev.cache_creation_tokens || 0;
       m.cached_tokens += ev.cached_tokens;
       m.completion_tokens += ev.completion_tokens;
       m.reasoning_tokens += ev.reasoning_tokens;
+      m.billable_non_cached_tokens +=
+        ev.billable_non_cached_tokens ?? (ev.uncached_prompt_tokens + ev.completion_tokens);
       m.total_tokens += ev.total_tokens;
       m.api_wait_s += ev.latency_ms / 1000;
 
