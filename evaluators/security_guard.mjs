@@ -2,8 +2,9 @@
 /**
  * Security & integrity guard for clust-benchmark submissions.
  *
- * Ensures zero agent source code, internal dotfiles, binaries, secrets,
- * or tampered artifacts ever enter submission branches.
+ * Enforces strict path allowlist for `<agent-name>` branches (`models/<model>/...`),
+ * blocks agent source code, dotfiles, binaries, and secrets, and verifies
+ * SHA-256 integrity of every generated project file against `benchmark.yaml`.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +13,8 @@ import { fileURLToPath } from "node:url";
 import { parseYaml } from "../harness/yaml.mjs";
 
 const ALLOWED_TOP_FILES = new Set(["benchmark.yaml", "REPORT.md", ".github/workflows/evaluate.yml"]);
-const ALLOWED_PROJECT_PREFIXES = [
+const ALLOWED_MODEL_FILE_RE = /^models\/[a-z0-9._-]+\/(?:benchmark\.yaml|REPORT\.md|projects\/(?:ascii-tetris|conway-life|liquid-sim)\/.+)$/i;
+const ALLOWED_ROOT_PROJECT_PREFIXES = [
   "projects/ascii-tetris/",
   "projects/conway-life/",
   "projects/liquid-sim/",
@@ -42,7 +44,6 @@ const SECRET_PATTERNS = [
 
 function hasBinaryMagic(buf) {
   if (buf.length < 4) return false;
-  // PE (MZ), ELF (\x7fELF), WASM (\0asm), Mach-O
   if (buf[0] === 0x4d && buf[1] === 0x5a) return "PE_EXECUTABLE";
   if (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return "ELF_BINARY";
   if (buf[0] === 0x00 && buf[1] === 0x61 && buf[2] === 0x73 && buf[3] === 0x6d) return "WASM_BINARY";
@@ -71,6 +72,43 @@ function walkFiles(rootDir) {
   return results;
 }
 
+function verifyYamlHashes({ root, files, absYaml, hashMismatches }) {
+  if (!fs.existsSync(absYaml)) {
+    hashMismatches.push(`Missing YAML file: ${absYaml}`);
+    return;
+  }
+  const yamlDir = path.dirname(absYaml);
+  const relPrefix = path.relative(root, yamlDir).replace(/\\/g, "/");
+  const projectPrefix = relPrefix && relPrefix !== "." ? `${relPrefix}/projects/` : "projects/";
+
+  const report = parseYaml(fs.readFileSync(absYaml, "utf8"));
+  const expectedHashes = new Map();
+  for (const task of report?.tasks || []) {
+    for (const af of task?.artifacts?.files || []) {
+      const fullRel = relPrefix && relPrefix !== "." ? `${relPrefix}/${af.path}` : af.path;
+      expectedHashes.set(fullRel.replace(/\\/g, "/"), af.sha256);
+    }
+  }
+
+  for (const [fullRel, expectedSha] of expectedHashes.entries()) {
+    const target = path.join(root, ...fullRel.split("/"));
+    if (!fs.existsSync(target)) {
+      hashMismatches.push(`${fullRel}: missing file`);
+      continue;
+    }
+    const actualSha = crypto.createHash("sha256").update(fs.readFileSync(target)).digest("hex");
+    if (actualSha !== expectedSha) {
+      hashMismatches.push(`${fullRel}: sha256 mismatch (expected ${expectedSha}, got ${actualSha})`);
+    }
+  }
+
+  for (const f of files) {
+    if (f.rel.startsWith(projectPrefix) && !expectedHashes.has(f.rel)) {
+      hashMismatches.push(`${f.rel}: untracked file under ${projectPrefix} not recorded in ${path.basename(absYaml)}`);
+    }
+  }
+}
+
 export function auditSubmission({
   dir,
   yamlPath = null,
@@ -88,7 +126,8 @@ export function auditSubmission({
     if (strictLayout) {
       const allowed =
         ALLOWED_TOP_FILES.has(f.rel) ||
-        ALLOWED_PROJECT_PREFIXES.some((p) => f.rel.startsWith(p));
+        ALLOWED_MODEL_FILE_RE.test(f.rel) ||
+        ALLOWED_ROOT_PROJECT_PREFIXES.some((p) => f.rel.startsWith(p));
       if (!allowed) {
         forbiddenFiles.push(`${f.rel} (outside submission allowlist)`);
       }
@@ -120,34 +159,20 @@ export function auditSubmission({
     }
   }
 
-  if (verifyHashes && yamlPath) {
-    const absYaml = path.resolve(yamlPath);
-    if (!fs.existsSync(absYaml)) {
-      hashMismatches.push(`Missing YAML file: ${yamlPath}`);
+  if (verifyHashes) {
+    if (yamlPath) {
+      verifyYamlHashes({ root, files, absYaml: path.resolve(yamlPath), hashMismatches });
     } else {
-      const report = parseYaml(fs.readFileSync(absYaml, "utf8"));
-      const expectedHashes = new Map();
-      for (const task of report?.tasks || []) {
-        for (const af of task?.artifacts?.files || []) {
-          expectedHashes.set(af.path, af.sha256);
-        }
-      }
-
-      for (const [rel, expectedSha] of expectedHashes.entries()) {
-        const target = path.join(root, ...rel.split("/"));
-        if (!fs.existsSync(target)) {
-          hashMismatches.push(`${rel}: missing file`);
-          continue;
-        }
-        const actualSha = crypto.createHash("sha256").update(fs.readFileSync(target)).digest("hex");
-        if (actualSha !== expectedSha) {
-          hashMismatches.push(`${rel}: sha256 mismatch (expected ${expectedSha}, got ${actualSha})`);
-        }
-      }
-
-      for (const f of files) {
-        if (f.rel.startsWith("projects/") && !expectedHashes.has(f.rel)) {
-          hashMismatches.push(`${f.rel}: untracked file under projects/ not recorded in benchmark.yaml`);
+      const modelYamls = files
+        .filter((f) => /^models\/[^/]+\/benchmark\.yaml$/.test(f.rel))
+        .map((f) => f.full);
+      const rootYaml = path.join(root, "benchmark.yaml");
+      const targets = modelYamls.length > 0 ? modelYamls : fs.existsSync(rootYaml) ? [rootYaml] : [];
+      if (targets.length === 0) {
+        hashMismatches.push("No benchmark.yaml files found under submission");
+      } else {
+        for (const absYaml of targets) {
+          verifyYamlHashes({ root, files, absYaml, hashMismatches });
         }
       }
     }

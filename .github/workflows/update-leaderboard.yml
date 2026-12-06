@@ -20,10 +20,10 @@ jobs:
           node-version: "22"
 
       - name: Fetch all agent branches
-        run: git fetch origin "refs/heads/agent/*:refs/remotes/origin/agent/*"
+        run: git fetch origin "+refs/heads/*:refs/remotes/origin/*"
 
       - name: Regenerate LEADERBOARD.md & leaderboard.yaml
-        run: node harness/cli.mjs leaderboard
+        run: node harness/cli.mjs leaderboard --baseline clust
 
       - name: Commit updated leaderboard if changed
         run: |

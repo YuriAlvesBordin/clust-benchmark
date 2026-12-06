@@ -292,27 +292,41 @@ test("collector excludes agent internals and security_guard blocks leaks and has
     assert.equal(artifacts.files[0].code_lines, 2);
     assert.equal(artifacts.files[0].comment_lines, 1);
 
-    fs.mkdirSync(path.join(sub, ".github", "workflows"), { recursive: true });
-    fs.writeFileSync(path.join(sub, ".github", "workflows", "evaluate.yml"), "name: Eval\n");
-    fs.writeFileSync(path.join(sub, "REPORT.md"), "# Report\n");
-    const yamlPath = path.join(sub, "benchmark.yaml");
-    fs.writeFileSync(yamlPath, stringifyYaml({ tasks: [{ id: "ascii-tetris", artifacts }] }));
+    const makeSubDir = (root) => {
+      const modelDir = path.join(root, "models", "claude-sonnet-5-5");
+      fs.mkdirSync(path.join(modelDir, "projects", "ascii-tetris"), { recursive: true });
+      fs.copyFileSync(
+        path.join(sub, "projects", "ascii-tetris", "engine.py"),
+        path.join(modelDir, "projects", "ascii-tetris", "engine.py")
+      );
+      fs.mkdirSync(path.join(root, ".github", "workflows"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".github", "workflows", "evaluate.yml"), "name: Eval\n");
+      fs.writeFileSync(path.join(root, "REPORT.md"), "# Agent Report\n");
+      fs.writeFileSync(path.join(modelDir, "REPORT.md"), "# Model Report\n");
+      const yamlPath = path.join(modelDir, "benchmark.yaml");
+      fs.writeFileSync(yamlPath, stringifyYaml({ tasks: [{ id: "ascii-tetris", artifacts }] }));
+      return { modelDir, yamlPath };
+    };
 
-    const cleanAudit = auditSubmission({ dir: sub, yamlPath, verifyHashes: true, strictLayout: true });
+    const branchRoot = path.join(tmpDir, "branch_sub");
+    const { modelDir, yamlPath } = makeSubDir(branchRoot);
+
+    const cleanAudit = auditSubmission({ dir: branchRoot, verifyHashes: true, strictLayout: true });
     assert.equal(cleanAudit.passed, true);
 
-    fs.writeFileSync(path.join(sub, "projects", "ascii-tetris", "engine.py"), "# tampered\n");
-    const tamperAudit = auditSubmission({ dir: sub, yamlPath, verifyHashes: true, strictLayout: true });
+    fs.writeFileSync(path.join(modelDir, "projects", "ascii-tetris", "engine.py"), "# tampered\n");
+    const tamperAudit = auditSubmission({ dir: branchRoot, verifyHashes: true, strictLayout: true });
     assert.equal(tamperAudit.passed, false);
     assert.equal(tamperAudit.hash_mismatches.length > 0, true);
 
-    fs.writeFileSync(path.join(sub, "projects", "ascii-tetris", "engine.py"), "# comment\ndef ok():\n    return 1\n");
-    fs.writeFileSync(path.join(sub, "projects", "ascii-tetris", "leak.rs"), "fn main() {}\n");
-    fs.writeFileSync(path.join(sub, "projects", "ascii-tetris", "secret.txt"), "sk-ant-abcdefghijklmnopqrstuvwxyz12345\n");
-    const leakAudit = auditSubmission({ dir: sub, yamlPath, verifyHashes: false, strictLayout: true });
+    fs.writeFileSync(path.join(modelDir, "projects", "ascii-tetris", "engine.py"), "# comment\ndef ok():\n    return 1\n");
+    fs.writeFileSync(path.join(modelDir, "projects", "ascii-tetris", "leak.rs"), "fn main() {}\n");
+    fs.writeFileSync(path.join(modelDir, "projects", "ascii-tetris", "secret.txt"), "sk-ant-abcdefghijklmnopqrstuvwxyz12345\n");
+    const leakAudit = auditSubmission({ dir: branchRoot, verifyHashes: false, strictLayout: true });
     assert.equal(leakAudit.passed, false);
     assert.equal(leakAudit.leaked_agent_source_detected, true);
     assert.equal(leakAudit.secrets_detected, true);
+    assert.equal(Boolean(yamlPath), true);
     assert.equal(crypto.createHash("sha256").update("a").digest("hex").length, 64);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -1,6 +1,6 @@
 /**
- * Generates LEADERBOARD.md and leaderboard.yaml by reading benchmark.yaml across
- * all `agent/*` git branches (or an optional directory of scored YAML files),
+ * Generates LEADERBOARD.md and leaderboard.yaml by reading `models/<model>/benchmark.yaml`
+ * across all agent git branches (or an optional directory of scored YAML files),
  * computing Clust-relative deltas (% slower, % non-cached+output tokens, % USD cost)
  * within each (model, effort) cohort.
  */
@@ -31,17 +31,17 @@ function formatDelta(delta, positiveWord = "", negativeWord = "") {
   if (delta === null || delta === undefined) return "— (no clust baseline)";
   if (Math.abs(delta) < 0.05) return "0.0%";
   const sign = delta > 0 ? "+" : "";
-  const suffix = delta > 0 ? (positiveWord ? ` ${positiveWord}` : "") : (negativeWord ? ` ${negativeWord}` : "");
-  return `${sign}${delta.toFixed(1)}%${suffix}`;
+  const suffix = delta > 0 ? (positiveWord ? " " + positiveWord : "") : (negativeWord ? " " + negativeWord : "");
+  return sign + delta.toFixed(1) + "%" + suffix;
 }
 
 function collectBranchYamls(repoDir) {
   const entries = [];
-  const seenBranches = new Set();
+  const seenKeys = new Set();
 
   const r = spawnSync(
     "git",
-    ["for-each-ref", "--format=%(refname:short)", "refs/heads/agent/*", "refs/remotes/origin/agent/*"],
+    ["for-each-ref", "--format=%(refname:short)", "refs/heads/", "refs/remotes/origin/"],
     { cwd: repoDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
   );
   if (r.status !== 0) return entries;
@@ -54,15 +54,51 @@ function collectBranchYamls(repoDir) {
 
   for (const ref of refs) {
     const branch = ref.startsWith("origin/") ? ref.slice("origin/".length) : ref;
-    if (seenBranches.has(branch)) continue;
-    const show = spawnSync("git", ["show", `${ref}:benchmark.yaml`], {
+    if (!branch || branch === "main" || branch === "master" || branch === "HEAD" || branch.startsWith("agent/")) {
+      continue;
+    }
+
+    // Check models/*/benchmark.yaml first
+    const ls = spawnSync("git", ["ls-tree", "-r", "--name-only", ref, "models"], {
       cwd: repoDir,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
-    if (show.status === 0 && show.stdout.trim()) {
-      seenBranches.add(branch);
-      entries.push({ branch, report: parseYaml(show.stdout) });
+    const yamlPaths =
+      ls.status === 0 && ls.stdout.trim()
+        ? ls.stdout
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter((p) => /^models\/[^/]+\/benchmark\.yaml$/.test(p))
+        : [];
+
+    if (yamlPaths.length > 0) {
+      for (const yp of yamlPaths) {
+        const modelSlug = yp.split("/")[1];
+        const key = `${branch}::${modelSlug}`;
+        if (seenKeys.has(key)) continue;
+        const show = spawnSync("git", ["show", `${ref}:${yp}`], {
+          cwd: repoDir,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        if (show.status === 0 && show.stdout.trim()) {
+          seenKeys.add(key);
+          entries.push({ branch, modelSlug, report: parseYaml(show.stdout) });
+        }
+      }
+    } else {
+      const key = `${branch}::root`;
+      if (seenKeys.has(key)) continue;
+      const show = spawnSync("git", ["show", `${ref}:benchmark.yaml`], {
+        cwd: repoDir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      if (show.status === 0 && show.stdout.trim()) {
+        seenKeys.add(key);
+        entries.push({ branch, modelSlug: null, report: parseYaml(show.stdout) });
+      }
     }
   }
   return entries;
@@ -71,14 +107,25 @@ function collectBranchYamls(repoDir) {
 function collectDirYamls(inputDir) {
   const entries = [];
   if (!inputDir || !fs.existsSync(inputDir)) return entries;
-  for (const name of fs.readdirSync(inputDir).sort()) {
-    const full = path.join(inputDir, name);
-    const yamlPath = fs.statSync(full).isDirectory() ? path.join(full, "benchmark.yaml") : full;
-    if (yamlPath.endsWith(".yaml") && fs.existsSync(yamlPath)) {
-      const report = parseYaml(fs.readFileSync(yamlPath, "utf8"));
-      entries.push({ branch: report.benchmark?.branch || name, report });
+
+  function walk(cur) {
+    for (const ent of fs.readdirSync(cur, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(cur, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+      } else if (ent.isFile() && ent.name.endsWith(".yaml") && !ent.name.startsWith("leaderboard")) {
+        const report = parseYaml(fs.readFileSync(full, "utf8"));
+        if (report?.agent && report?.summary) {
+          const branch = report.benchmark?.branch || report.agent?.name || path.basename(cur);
+          const modelSlug = report.agent?.model?.primary
+            ? report.agent.model.primary.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")
+            : null;
+          entries.push({ branch, modelSlug, report });
+        }
+      }
     }
   }
+  walk(inputDir);
   return entries;
 }
 
@@ -93,7 +140,7 @@ export function generateLeaderboard({
   const absRepo = path.resolve(repoDir);
   const items = inputDir ? collectDirYamls(inputDir) : collectBranchYamls(absRepo);
 
-  const rows = items.map(({ branch, report }) => {
+  const rows = items.map(({ branch, modelSlug, report }) => {
     const tasksById = new Map((report.tasks || []).map((t) => [t.id, t]));
     const tetrisScore = tasksById.get("ascii-tetris")?.quality_evaluation?.score ?? null;
     const conwayScore = tasksById.get("conway-life")?.quality_evaluation?.score ?? null;
@@ -121,6 +168,7 @@ export function generateLeaderboard({
       model: report.agent?.model?.primary || "unknown",
       effort: report.agent?.model?.effort || "medium",
       branch,
+      model_path: modelSlug ? `models/${modelSlug}` : "",
       repeats,
       execution_order: executionOrder,
       overall_score: overallScore,
@@ -151,7 +199,6 @@ export function generateLeaderboard({
     };
   });
 
-  // Compute baseline deltas within each (model, effort) cohort
   const baselines = new Map();
   for (const r of rows) {
     if (r.agent === baseline) {
@@ -198,10 +245,13 @@ export function generateLeaderboard({
   );
   md.push("");
   md.push(
+    `- **Branch Convention**: Each agent has its own dedicated orphan branch (\`clust\`, \`claude-code\`, \`cline\`, \`gemini-cli\`, \`hermes\`, etc.) storing each evaluated model under \`models/<model>/\`.`
+  );
+  md.push(
     `- **Statistical rigor**: Each task reports the **median** across \`N\` repeated trials (default \`N=3\`) with IQR dispersion; multi-agent cohorts run **interleaved** round-robin.`
   );
   md.push(
-    `- **Fair token & cost accounting**: Reports **Non-Cached + Output Tokens** (excluding cached prompt reads that distort context-heavy agents) alongside Total Tokens (with cache hit %) and estimated **USD cost**.`
+    `- **Fair token & cost accounting**: Reports **Non-Cached + Output Tokens** alongside Total Tokens (with cache hit %) and estimated **USD cost**.`
   );
   md.push(
     `- **Baseline**: Relative \`vs ${baseline}\` percentages compare each run against \`${baseline}\` on the exact same \`(model, effort)\` cohort.`
@@ -229,7 +279,9 @@ export function generateLeaderboard({
       const vsCost = isBase ? "**baseline**" : formatDelta(r.cost_vs_baseline_pct);
       const costCell = r.est_cost_usd !== null ? `$${r.est_cost_usd.toFixed(4)}` : "—";
       const totalCell = `${r.total_tokens.toLocaleString("en-US")} (${r.cache_hit_pct}%)`;
-      const branchLink = `[\`${r.branch}\`](../../tree/${r.branch})`;
+      const branchTarget = r.model_path ? `../../tree/${r.branch}/${r.model_path}` : `../../tree/${r.branch}`;
+      const branchLabel = r.model_path ? `${r.branch}/${r.model_path}` : r.branch;
+      const branchLink = `[\`${branchLabel}\`](${branchTarget})`;
 
       md.push(
         `| ${rank} | \`${r.agent}\` | \`${r.model}\` (\`${r.effort}\`) | ${r.repeats} (${r.execution_order}) | ${overall} | ${fmtScore(r.tetris_score)} | ${fmtScore(r.conway_score)} | ${fmtScore(r.liquid_score)} | ${wallCell} | ${vsTime} | ${r.billable_non_cached_tokens.toLocaleString("en-US")} | ${vsBillable} | ${totalCell} | ${costCell} | ${vsCost} | ${branchLink} |`

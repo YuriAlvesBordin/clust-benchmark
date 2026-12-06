@@ -782,7 +782,7 @@ async function runCohortForModel({
             ? "agent_json"
             : "none";
 
-      const branchSlug = opts.branch || `agent/${st.slug}`;
+      const branchSlug = opts.branch || sanitizeBranchSlug(st.spec.name);
       const overallWallStats = computeStats(allTrialWalls, 3);
 
       const report = {
@@ -1036,8 +1036,8 @@ async function cmdRun(args) {
     ];
   }
 
-  if (opts.branch && (selectedModels.length > 1 || agentList.length > 1)) {
-    throw new Error("--branch can only be used for a single agent + single model run.");
+  if (opts.branch && agentList.length > 1) {
+    throw new Error("--branch can only be used for a single-agent run.");
   }
 
   const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "tasks", "manifest.json"), "utf8"));
