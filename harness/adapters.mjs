@@ -156,7 +156,18 @@ export class ClustAdapter extends BaseAdapter {
     }
 
     spawnSync(binPath, ["config", "routing.share", "false"], { env, stdio: "pipe" });
-    spawnSync(binPath, ["config", "routing.smart", "false"], { env, stdio: "pipe" });
+    spawnSync(
+      binPath,
+      ["config", "routing.orchestrator", ctx.orchestratorEnabled === false ? "false" : "true"],
+      { env, stdio: "pipe" }
+    );
+    if (ctx.subagentModel) {
+      spawnSync(binPath, ["config", "routing.default_subagent_model", ctx.subagentModel], {
+        env,
+        stdio: "pipe",
+      });
+    }
+    spawnSync(binPath, ["config", "routing.smart", "true"], { env, stdio: "pipe" });
     return env;
   }
 
@@ -188,12 +199,46 @@ export class ClustAdapter extends BaseAdapter {
           output: Number(u.output_tokens || 0),
           thinking: Number(u.output_tokens_details?.thinking_tokens || 0),
         });
+        const byModel = [];
+        const mainTok = buildTokenBreakdown({
+          input: Number((data.usage || u).input_tokens || 0),
+          cacheCreate: Number((data.usage || u).cache_creation_input_tokens || 0),
+          cacheRead: Number((data.usage || u).cache_read_input_tokens || 0),
+          output: Number((data.usage || u).output_tokens || 0),
+          thinking: Number((data.usage || u).output_tokens_details?.thinking_tokens || 0),
+        });
+        if (data.model) {
+          byModel.push({
+            model: data.model,
+            requests: typeof data.num_turns === "number" ? data.num_turns : 1,
+            ...mainTok,
+            est_cost_usd: typeof data.main_cost_usd === "number" ? data.main_cost_usd : null,
+          });
+        }
+        for (const [subModel, su] of Object.entries(data.subagent_usage || {})) {
+          if (!su || typeof su !== "object") continue;
+          const st = buildTokenBreakdown({
+            input: Number(su.input_tokens || 0),
+            cacheCreate: Number(su.cache_creation_input_tokens || 0),
+            cacheRead: Number(su.cache_read_input_tokens || 0),
+            output: Number(su.output_tokens || 0),
+            thinking: Number(su.output_tokens_details?.thinking_tokens || 0),
+          });
+          byModel.push({
+            model: subModel,
+            requests: Number(su.requests || 1),
+            ...st,
+            est_cost_usd: typeof su.cost_usd === "number" ? su.cost_usd : null,
+          });
+        }
+
         return {
           model: data.model || null,
           turns: typeof data.num_turns === "number" ? data.num_turns : null,
           tool_calls_count: typeof data.tool_calls === "number" ? data.tool_calls : null,
           cost_usd: typeof data.cost_usd === "number" ? data.cost_usd : null,
           subagent_usage: data.subagent_usage || {},
+          by_model: byModel,
           tokens,
         };
       } catch {
@@ -219,6 +264,11 @@ export class ClaudeCodeAdapter extends BaseAdapter {
     }
     if (hasApiKey) {
       env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
+    }
+    if (ctx.subagentModel) {
+      env.CLAUDE_CODE_SUBAGENT_MODEL = ctx.subagentModel;
+      env.ANTHROPIC_DEFAULT_SONNET_MODEL = ctx.model;
+      env.ANTHROPIC_DEFAULT_HAIKU_MODEL = ctx.subagentModel;
     }
     return env;
   }
@@ -265,6 +315,24 @@ export class ClaudeCodeAdapter extends BaseAdapter {
         const canonicalModel =
           data.modelUsage?.[modelUsageKeys[0]]?.canonicalModel || modelUsageKeys[0] || null;
 
+        const byModel = [];
+        for (const [key, mu] of Object.entries(data.modelUsage || {})) {
+          if (!mu || typeof mu !== "object") continue;
+          const mTok = buildTokenBreakdown({
+            input: Number(mu.inputTokens || 0),
+            cacheCreate: Number(mu.cacheCreationInputTokens || 0),
+            cacheRead: Number(mu.cacheReadInputTokens || 0),
+            output: Number(mu.outputTokens || 0),
+            thinking: Number(mu.thinkingTokens || 0),
+          });
+          byModel.push({
+            model: mu.canonicalModel || key,
+            requests: 1,
+            ...mTok,
+            est_cost_usd: typeof mu.costUSD === "number" ? mu.costUSD : null,
+          });
+        }
+
         return {
           model: canonicalModel,
           turns: typeof data.num_turns === "number" ? data.num_turns : null,
@@ -274,6 +342,7 @@ export class ClaudeCodeAdapter extends BaseAdapter {
               ? Math.round((data.duration_api_ms / 1000) * 1000) / 1000
               : null,
           ttft_ms: typeof data.ttft_ms === "number" ? data.ttft_ms : null,
+          by_model: byModel,
           tokens,
         };
       } catch {
@@ -297,6 +366,11 @@ export class HermesAdapter extends BaseAdapter {
     }
     if (hasApiKey) {
       env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
+    }
+    if (ctx.subagentModel) {
+      env.CLAUDE_CODE_SUBAGENT_MODEL = ctx.subagentModel;
+      env.ANTHROPIC_DEFAULT_SONNET_MODEL = ctx.model;
+      env.ANTHROPIC_DEFAULT_HAIKU_MODEL = ctx.subagentModel;
     }
     return env;
   }
@@ -519,7 +593,10 @@ export class OpenCodeAdapter extends BaseAdapter {
           npm: isAnthropic ? "@ai-sdk/anthropic" : "@ai-sdk/openai-compatible",
           name: "bench",
           options: { baseURL, apiKey: `{env:${ctx.apiKeyEnv}}` },
-          models: { [ctx.model]: { name: ctx.model } },
+          models: {
+            [ctx.model]: { name: ctx.model },
+            ...(ctx.subagentModel ? { [ctx.subagentModel]: { name: ctx.subagentModel } } : {}),
+          },
         },
       },
     };
@@ -637,6 +714,7 @@ export class CustomAdapter extends BaseAdapter {
       tok
         .replaceAll("{prompt}", prompt)
         .replaceAll("{model}", ctx.model)
+        .replaceAll("{subagent_model}", ctx.subagentModel || "")
         .replaceAll("{effort}", ctx.effort || "medium")
         .replaceAll("{provider}", ctx.provider || "anthropic")
         .replaceAll("{proxy_url}", ctx.proxyUrl || "")

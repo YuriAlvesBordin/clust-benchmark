@@ -1,8 +1,8 @@
 /**
- * Generates LEADERBOARD.md and leaderboard.yaml by reading `models/<model>/benchmark.yaml`
+ * Generates LEADERBOARD.md and leaderboard.yaml by reading `benchmark.yaml`
  * across all agent git branches (or an optional directory of scored YAML files),
  * computing Clust-relative deltas (% slower, % non-cached+output tokens, % USD cost)
- * within each (model, effort) cohort.
+ * within each (orchestrator, subagent, effort) cohort.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -37,7 +37,7 @@ function formatDelta(delta, positiveWord = "", negativeWord = "") {
 
 function collectBranchYamls(repoDir) {
   const entries = [];
-  const seenKeys = new Set();
+  const seenBranches = new Set();
 
   const r = spawnSync(
     "git",
@@ -57,48 +57,16 @@ function collectBranchYamls(repoDir) {
     if (!branch || branch === "main" || branch === "master" || branch === "HEAD" || branch.startsWith("agent/")) {
       continue;
     }
+    if (seenBranches.has(branch)) continue;
 
-    // Check models/*/benchmark.yaml first
-    const ls = spawnSync("git", ["ls-tree", "-r", "--name-only", ref, "models"], {
+    const show = spawnSync("git", ["show", `${ref}:benchmark.yaml`], {
       cwd: repoDir,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const yamlPaths =
-      ls.status === 0 && ls.stdout.trim()
-        ? ls.stdout
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter((p) => /^models\/[^/]+\/benchmark\.yaml$/.test(p))
-        : [];
-
-    if (yamlPaths.length > 0) {
-      for (const yp of yamlPaths) {
-        const modelSlug = yp.split("/")[1];
-        const key = `${branch}::${modelSlug}`;
-        if (seenKeys.has(key)) continue;
-        const show = spawnSync("git", ["show", `${ref}:${yp}`], {
-          cwd: repoDir,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        if (show.status === 0 && show.stdout.trim()) {
-          seenKeys.add(key);
-          entries.push({ branch, modelSlug, report: parseYaml(show.stdout) });
-        }
-      }
-    } else {
-      const key = `${branch}::root`;
-      if (seenKeys.has(key)) continue;
-      const show = spawnSync("git", ["show", `${ref}:benchmark.yaml`], {
-        cwd: repoDir,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      if (show.status === 0 && show.stdout.trim()) {
-        seenKeys.add(key);
-        entries.push({ branch, modelSlug: null, report: parseYaml(show.stdout) });
-      }
+    if (show.status === 0 && show.stdout.trim()) {
+      seenBranches.add(branch);
+      entries.push({ branch, report: parseYaml(show.stdout) });
     }
   }
   return entries;
@@ -117,10 +85,7 @@ function collectDirYamls(inputDir) {
         const report = parseYaml(fs.readFileSync(full, "utf8"));
         if (report?.agent && report?.summary) {
           const branch = report.benchmark?.branch || report.agent?.name || path.basename(cur);
-          const modelSlug = report.agent?.model?.primary
-            ? report.agent.model.primary.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")
-            : null;
-          entries.push({ branch, modelSlug, report });
+          entries.push({ branch, report });
         }
       }
     }
@@ -140,7 +105,7 @@ export function generateLeaderboard({
   const absRepo = path.resolve(repoDir);
   const items = inputDir ? collectDirYamls(inputDir) : collectBranchYamls(absRepo);
 
-  const rows = items.map(({ branch, modelSlug, report }) => {
+  const rows = items.map(({ branch, report }) => {
     const tasksById = new Map((report.tasks || []).map((t) => [t.id, t]));
     const tetrisScore = tasksById.get("ascii-tetris")?.quality_evaluation?.score ?? null;
     const conwayScore = tasksById.get("conway-life")?.quality_evaluation?.score ?? null;
@@ -161,14 +126,17 @@ export function generateLeaderboard({
     const wallIqr = report.summary?.timing?.wall_s_stats?.iqr ?? null;
     const repeats = Number(report.benchmark?.repeats ?? 1);
     const executionOrder = report.benchmark?.execution_order || "sequential";
+    const primaryModel = report.agent?.model?.primary || "unknown";
+    const subagentModel = report.agent?.model?.subagent_model || null;
+    const effort = report.agent?.model?.effort || "medium";
 
     return {
       agent: report.agent?.name || "unknown",
       provider: report.agent?.model?.provider || "anthropic",
-      model: report.agent?.model?.primary || "unknown",
-      effort: report.agent?.model?.effort || "medium",
+      model: primaryModel,
+      subagent_model: subagentModel,
+      effort,
       branch,
-      model_path: modelSlug ? `models/${modelSlug}` : "",
       repeats,
       execution_order: executionOrder,
       overall_score: overallScore,
@@ -202,11 +170,11 @@ export function generateLeaderboard({
   const baselines = new Map();
   for (const r of rows) {
     if (r.agent === baseline) {
-      baselines.set(`${r.model}::${r.effort}`, r);
+      baselines.set(`${r.model}::${r.subagent_model || ""}::${r.effort}`, r);
     }
   }
   for (const r of rows) {
-    const base = baselines.get(`${r.model}::${r.effort}`);
+    const base = baselines.get(`${r.model}::${r.subagent_model || ""}::${r.effort}`);
     if (!base) continue;
     if (r.agent === baseline) {
       r.time_vs_baseline_pct = 0;
@@ -241,11 +209,11 @@ export function generateLeaderboard({
   md.push("# Clust Benchmark Leaderboard");
   md.push("");
   md.push(
-    "Reproducible comparative results across **ASCII Tetris (Python)**, **Conway's Game of Life (Python)**, and **Liquid Simulator (HTML + CSS + JS)** on a single-provider **Anthropic** baseline (`claude-sonnet-5-5` & `claude-haiku-5-5` at `medium` effort)."
+    "Reproducible comparative results across **ASCII Tetris (Python)**, **Conway's Game of Life (Python)**, and **Liquid Simulator (HTML + CSS + JS)** on a single-provider **Anthropic** orchestrated baseline (`claude-sonnet-5-5` orchestrating `claude-haiku-5-5` subagents, both at `medium` effort)."
   );
   md.push("");
   md.push(
-    `- **Branch Convention**: Each agent has its own dedicated orphan branch (\`clust\`, \`claude-code\`, \`cline\`, \`gemini-cli\`, \`hermes\`, etc.) storing each evaluated model under \`models/<model>/\`.`
+    `- **Branch Convention**: Each agent has its own dedicated orphan branch (\`clust\`, \`claude-code\`, \`cline\`, \`antigravity\`, \`hermes\`, etc.) storing only \`benchmark.yaml\`, \`REPORT.md\`, and \`projects/*\`.`
   );
   md.push(
     `- **Statistical rigor**: Each task reports the **median** across \`N\` repeated trials (default \`N=3\`) with IQR dispersion; multi-agent cohorts run **interleaved** round-robin.`
@@ -254,11 +222,11 @@ export function generateLeaderboard({
     `- **Fair token & cost accounting**: Reports **Non-Cached + Output Tokens** alongside Total Tokens (with cache hit %) and estimated **USD cost**.`
   );
   md.push(
-    `- **Baseline**: Relative \`vs ${baseline}\` percentages compare each run against \`${baseline}\` on the exact same \`(model, effort)\` cohort.`
+    `- **Baseline**: Relative \`vs ${baseline}\` percentages compare each run against \`${baseline}\` on the exact same \`(orchestrator, subagent, effort)\` configuration.`
   );
   md.push("");
   md.push(
-    `| Rank | Agent | Model (Effort) | Runs (N) | Overall Score | Tetris | Conway | Liquid | Wall Median (s) | vs ${baseline} Time | Non-Cached+Out | vs ${baseline} Non-Cached | Total Tokens (Cache %) | Est. Cost (USD) | vs ${baseline} Cost | Branch |`
+    `| Rank | Agent | Orchestrator -> Subagent (Effort) | Runs (N) | Overall Score | Tetris | Conway | Liquid | Wall Median (s) | vs ${baseline} Time | Non-Cached+Out | vs ${baseline} Non-Cached | Total Tokens (Cache %) | Est. Cost (USD) | vs ${baseline} Cost | Branch |`
   );
   md.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 
@@ -279,12 +247,13 @@ export function generateLeaderboard({
       const vsCost = isBase ? "**baseline**" : formatDelta(r.cost_vs_baseline_pct);
       const costCell = r.est_cost_usd !== null ? `$${r.est_cost_usd.toFixed(4)}` : "—";
       const totalCell = `${r.total_tokens.toLocaleString("en-US")} (${r.cache_hit_pct}%)`;
-      const branchTarget = r.model_path ? `../../tree/${r.branch}/${r.model_path}` : `../../tree/${r.branch}`;
-      const branchLabel = r.model_path ? `${r.branch}/${r.model_path}` : r.branch;
-      const branchLink = `[\`${branchLabel}\`](${branchTarget})`;
+      const modelLabel = r.subagent_model
+        ? `\`${r.model}\` -> \`${r.subagent_model}\` (\`${r.effort}\`)`
+        : `\`${r.model}\` (\`${r.effort}\`)`;
+      const branchLink = `[\`${r.branch}\`](../../tree/${r.branch})`;
 
       md.push(
-        `| ${rank} | \`${r.agent}\` | \`${r.model}\` (\`${r.effort}\`) | ${r.repeats} (${r.execution_order}) | ${overall} | ${fmtScore(r.tetris_score)} | ${fmtScore(r.conway_score)} | ${fmtScore(r.liquid_score)} | ${wallCell} | ${vsTime} | ${r.billable_non_cached_tokens.toLocaleString("en-US")} | ${vsBillable} | ${totalCell} | ${costCell} | ${vsCost} | ${branchLink} |`
+        `| ${rank} | \`${r.agent}\` | ${modelLabel} | ${r.repeats} (${r.execution_order}) | ${overall} | ${fmtScore(r.tetris_score)} | ${fmtScore(r.conway_score)} | ${fmtScore(r.liquid_score)} | ${wallCell} | ${vsTime} | ${r.billable_non_cached_tokens.toLocaleString("en-US")} | ${vsBillable} | ${totalCell} | ${costCell} | ${vsCost} | ${branchLink} |`
       );
     });
   }

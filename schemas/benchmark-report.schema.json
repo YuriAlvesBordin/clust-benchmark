@@ -72,6 +72,9 @@
               "enum": ["low", "medium", "high", "xhigh", "max", "off", "default"]
             },
             "effort_enforced_by_proxy": { "type": "boolean" },
+            "orchestrator_enabled": { "type": "boolean" },
+            "subagent_model": { "type": ["string", "null"] },
+            "subagent_effort": { "type": ["string", "null"] },
             "subagent_models": {
               "type": "array",
               "items": { "type": "string" }

@@ -44,10 +44,13 @@ export function loadBenchmarkConfig(configPath = DEFAULT_CONFIG_PATH) {
         baseline_agent: "clust",
         timeout_seconds: 600,
       },
-      models: [
-        { id: "claude-sonnet-5-5", tier: "sonnet", effort: "medium" },
-        { id: "claude-haiku-5-5", tier: "haiku", effort: "medium" },
-      ],
+      orchestration: {
+        enabled: true,
+        primary_model: "claude-sonnet-5-5",
+        primary_effort: "medium",
+        subagent_model: "claude-haiku-5-5",
+        subagent_effort: "medium",
+      },
       pricing_usd_per_1m: {
         "claude-sonnet-5-5": { input: 3.0, cache_write: 3.75, cache_read: 0.3, output: 15.0 },
         "claude-haiku-5-5": { input: 1.0, cache_write: 1.25, cache_read: 0.1, output: 5.0 },
@@ -311,7 +314,17 @@ async function runCohortForModel({
   manifest,
   pricesMap,
 }) {
-  const effectiveEffort = opts.effort || modelSpec.effort || cfg.defaults?.effort || "medium";
+  const effectiveEffort = opts.effort || modelSpec.effort || cfg.orchestration?.primary_effort || cfg.defaults?.effort || "medium";
+  const orchestratorEnabled =
+    opts.orchestratorEnabled !== null
+      ? opts.orchestratorEnabled
+      : Boolean(cfg.orchestration?.enabled ?? true);
+  const subagentModel = orchestratorEnabled
+    ? (opts.subagentModel || cfg.orchestration?.subagent_model || null)
+    : null;
+  const subagentEffort = orchestratorEnabled
+    ? (opts.subagentEffort || cfg.orchestration?.subagent_effort || effectiveEffort)
+    : null;
   const repeats = Math.max(1, Number(opts.repeats ?? cfg.defaults?.repeats ?? 3));
   const interleaved =
     opts.interleaved !== null
@@ -368,8 +381,11 @@ async function runCohortForModel({
       tier: modelSpec.tier || null,
       effort: effectiveEffort,
       enforceEffort: enforceEffortInProxy,
+      orchestratorEnabled,
+      subagentModel,
+      subagentEffort,
       forceProxy: opts.forceProxy,
-      subagentModels: opts.subagentModels,
+      subagentModels: subagentModel ? [subagentModel, ...opts.subagentModels.filter((m) => m !== subagentModel)] : opts.subagentModels,
       proxyUrl,
       apiKeyEnv,
       runTmp: agentTmp,
@@ -440,8 +456,9 @@ async function runCohortForModel({
       const timeoutMs =
         (opts.timeout || taskDef.timeoutSeconds || cfg.defaults?.timeout_seconds || 600) * 1000;
 
+      const orchLabel = subagentModel ? `${modelSpec.id}->${subagentModel}` : modelSpec.id;
       console.log(
-        `[bench] [${interleaved && agentSpecs.length > 1 ? "interleaved" : "seq"}] ${st.spec.name} | ${modelSpec.id}@${effectiveEffort} | task=${taskDef.id} | trial ${trial}/${repeats}...`
+        `[bench] [${interleaved && agentSpecs.length > 1 ? "interleaved" : "seq"}] ${st.spec.name} | ${orchLabel}@${effectiveEffort} | task=${taskDef.id} | trial ${trial}/${repeats}...`
       );
 
       const startedAt = new Date().toISOString();
@@ -518,6 +535,7 @@ async function runCohortForModel({
         speedupX,
         ttftMs: parsedStdout.ttft_ms ?? null,
         parsedModel: parsedStdout.model || modelSpec.id,
+        parsedByModel: parsedStdout.by_model || [],
         usedProxy,
         usedAgentJson,
         proxyData,
@@ -592,12 +610,51 @@ async function runCohortForModel({
           }
         }
 
-        // Aggregate representative trial's per-model & tool breakdowns (consistent with summary medians)
-        const mName = rep.parsedModel || modelSpec.id;
-        if (!modelAgg.has(mName)) {
-          modelAgg.set(mName, {
-            model: mName,
-            requests: rep.usedProxy ? rep.proxyData.events.length : rep.turns || 1,
+        // Aggregate per-model breakdown (orchestrator + subagent models when reported)
+        const addModelRow = (mRow) => {
+          const mCost =
+            typeof mRow.est_cost_usd === "number"
+              ? mRow.est_cost_usd
+              : estimateCostUsd(mRow.model, mRow, pricesMap);
+          if (!modelAgg.has(mRow.model)) {
+            modelAgg.set(mRow.model, {
+              model: mRow.model,
+              requests: mRow.requests || 1,
+              prompt_tokens: mRow.prompt_tokens || 0,
+              cache_creation_tokens: mRow.cache_creation_tokens || 0,
+              cached_tokens: mRow.cached_tokens || 0,
+              completion_tokens: mRow.completion_tokens || 0,
+              reasoning_tokens: mRow.reasoning_tokens || 0,
+              billable_non_cached_tokens: mRow.billable_non_cached_tokens || 0,
+              total_tokens: mRow.total_tokens || 0,
+              api_wait_s: mRow.api_wait_s || 0,
+              est_cost_usd: mCost,
+            });
+          } else {
+            const cur = modelAgg.get(mRow.model);
+            cur.requests += mRow.requests || 1;
+            cur.prompt_tokens += mRow.prompt_tokens || 0;
+            cur.cache_creation_tokens += mRow.cache_creation_tokens || 0;
+            cur.cached_tokens += mRow.cached_tokens || 0;
+            cur.completion_tokens += mRow.completion_tokens || 0;
+            cur.reasoning_tokens += mRow.reasoning_tokens || 0;
+            cur.billable_non_cached_tokens += mRow.billable_non_cached_tokens || 0;
+            cur.total_tokens += mRow.total_tokens || 0;
+            cur.api_wait_s += mRow.api_wait_s || 0;
+            if (typeof mCost === "number") {
+              cur.est_cost_usd = round((cur.est_cost_usd || 0) + mCost, 6);
+            }
+          }
+        };
+
+        if (rep.usedProxy && rep.proxyData?.byModel?.length > 0) {
+          for (const pm of rep.proxyData.byModel) addModelRow(pm);
+        } else if (rep.parsedByModel && rep.parsedByModel.length > 0) {
+          for (const am of rep.parsedByModel) addModelRow({ ...am, api_wait_s: medApiWait || medWall });
+        } else {
+          addModelRow({
+            model: rep.parsedModel || modelSpec.id,
+            requests: rep.turns || 1,
             prompt_tokens: medPrompt,
             cache_creation_tokens: medCacheCreate,
             cached_tokens: medCached,
@@ -608,20 +665,6 @@ async function runCohortForModel({
             api_wait_s: medApiWait || medWall,
             est_cost_usd: costStats.median,
           });
-        } else {
-          const cur = modelAgg.get(mName);
-          cur.requests += rep.usedProxy ? rep.proxyData.events.length : rep.turns || 1;
-          cur.prompt_tokens += medPrompt;
-          cur.cache_creation_tokens += medCacheCreate;
-          cur.cached_tokens += medCached;
-          cur.completion_tokens += medComp;
-          cur.reasoning_tokens += medReason;
-          cur.billable_non_cached_tokens += medBillable;
-          cur.total_tokens += medTotalTok;
-          cur.api_wait_s += medApiWait || medWall;
-          if (typeof costStats.median === "number") {
-            cur.est_cost_usd = round((cur.est_cost_usd || 0) + costStats.median, 6);
-          }
         }
 
         for (const bt of rep.toolCalls.by_tool) {
@@ -808,10 +851,13 @@ async function runCohortForModel({
           ...(opts.customCmd ? { command_template: opts.customCmd } : {}),
           model: {
             primary: modelSpec.id,
-            tier: modelSpec.tier || null,
+            tier: modelSpec.tier || "sonnet",
             effort: effectiveEffort,
             effort_enforced_by_proxy: Boolean(st.proxy && enforceEffortInProxy && effectiveEffort !== "off"),
-            subagent_models: opts.subagentModels,
+            orchestrator_enabled: orchestratorEnabled,
+            subagent_model: subagentModel,
+            subagent_effort: subagentEffort,
+            subagent_models: subagentModel ? [subagentModel, ...opts.subagentModels.filter((m) => m !== subagentModel)] : opts.subagentModels,
             provider: providerName,
           },
           footprint: {
@@ -951,6 +997,9 @@ async function cmdRun(args) {
     model: null,
     models: null,
     effort: null,
+    orchestratorEnabled: null,
+    subagentModel: null,
+    subagentEffort: null,
     repeats: null,
     interleaved: null,
     enforceEffort: null,
@@ -981,6 +1030,9 @@ async function cmdRun(args) {
     else if (a === "--model") opts.model = args[++i];
     else if (a === "--models") opts.models = args[++i].split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--effort") opts.effort = args[++i];
+    else if (a === "--subagent-model") opts.subagentModel = args[++i];
+    else if (a === "--subagent-effort") opts.subagentEffort = args[++i];
+    else if (a === "--no-orchestrator") opts.orchestratorEnabled = false;
     else if (a === "--repeats") opts.repeats = Number(args[++i]);
     else if (a === "--interleaved") opts.interleaved = true;
     else if (a === "--no-interleaved") opts.interleaved = false;
@@ -1021,19 +1073,15 @@ async function cmdRun(args) {
   }
 
   const agentList = opts.agents?.length ? opts.agents : [opts.agent || "clust"];
-  const cfgModelMap = new Map((cfg.models || []).map((m) => [m.id, m]));
+  const defaultPrimary = cfg.orchestration?.primary_model || "claude-sonnet-5-5";
+  const defaultEffort = cfg.orchestration?.primary_effort || cfg.defaults?.effort || "medium";
   let selectedModels;
   if (opts.model) {
-    selectedModels = [cfgModelMap.get(opts.model) || { id: opts.model, tier: null, effort: opts.effort || cfg.defaults?.effort || "medium" }];
+    selectedModels = [{ id: opts.model, tier: null, effort: opts.effort || defaultEffort }];
   } else if (opts.models && opts.models.length > 0) {
-    selectedModels = opts.models.map(
-      (id) => cfgModelMap.get(id) || { id, tier: null, effort: opts.effort || cfg.defaults?.effort || "medium" }
-    );
+    selectedModels = opts.models.map((id) => ({ id, tier: null, effort: opts.effort || defaultEffort }));
   } else {
-    selectedModels = cfg.models || [
-      { id: "claude-sonnet-5-5", tier: "sonnet", effort: "medium" },
-      { id: "claude-haiku-5-5", tier: "haiku", effort: "medium" },
-    ];
+    selectedModels = [{ id: defaultPrimary, tier: "sonnet", effort: opts.effort || defaultEffort }];
   }
 
   if (opts.branch && agentList.length > 1) {

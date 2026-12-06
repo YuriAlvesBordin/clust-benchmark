@@ -11,13 +11,12 @@ defaults:
   interleaved: true
   baseline_agent: clust
   timeout_seconds: 600
-models:
-  - id: claude-sonnet-5-5
-    tier: sonnet
-    effort: medium
-  - id: claude-haiku-5-5
-    tier: haiku
-    effort: medium
+orchestration:
+  enabled: true
+  primary_model: claude-sonnet-5-5
+  primary_effort: medium
+  subagent_model: claude-haiku-5-5
+  subagent_effort: medium
 pricing_usd_per_1m:
   claude-sonnet-5-5:
     input: 3.0

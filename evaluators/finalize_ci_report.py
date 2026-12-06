@@ -54,6 +54,8 @@ def build_step_summary(report: dict[str, Any]) -> str:
     tok = summary["tokens"]
     effort = model.get("effort", "medium")
     provider = model.get("provider", "anthropic")
+    sub_model = model.get("subagent_model")
+    orch_str = f"{model['primary']} -> {sub_model}" if sub_model else model["primary"]
     repeats = report["benchmark"].get("repeats", 1)
     order = report["benchmark"].get("execution_order", "sequential")
     billable = tok.get("billable_non_cached_tokens", tok.get("uncached_prompt_tokens", 0) + tok.get("completion_tokens", 0))
@@ -62,7 +64,7 @@ def build_step_summary(report: dict[str, Any]) -> str:
     cost_str = f"${cost:.4f}" if isinstance(cost, (int, float)) else "—"
 
     lines = [
-        f"## Clust Benchmark CI Scorecard — `{agent['name']}` (`{provider}` / `{model['primary']}` @ `{effort}`, `{repeats}x {order}`)",
+        f"## Clust Benchmark CI Scorecard — `{agent['name']}` (`{provider}` / `{orch_str}` @ `{effort}`, `{repeats}x {order}`)",
         "",
         f"**Overall Score:** `{summary['overall_score']} / {summary['max_possible_score']}` (`{summary['score_pct']}%`)  ",
         f"**Tasks Passed (>=70/100):** `{summary['tasks_passed_ci']} / {summary['tasks_total']}`  ",
