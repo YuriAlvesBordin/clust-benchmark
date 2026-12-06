@@ -1,5 +1,7 @@
 /**
- * Pluggable agent adapters for running Clust and competing CLI coding agents.
+ * Pluggable agent adapters for running Clust and competing CLI coding agents
+ * under a configurable single-provider Anthropic standard (default: Claude Sonnet
+ * and Claude Haiku at `medium` effort).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -83,7 +85,7 @@ class BaseAdapter {
     throw new Error(`buildInvocation not implemented for ${this.name}`);
   }
 
-  parseOutput(stdout, _stderr) {
+  parseOutput(_stdout, _stderr) {
     return {};
   }
 }
@@ -95,8 +97,16 @@ export class ClustAdapter extends BaseAdapter {
 
   prepareAgent(ctx) {
     const env = { ...process.env };
-    if (!ctx.proxyUrl) {
-      // Native provider / keyring mode (e.g. `nim:...` or logged-in Anthropic)
+    const hasApiKey = Boolean(ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]);
+    const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
+
+    if (isAnthropic && !hasApiKey) {
+      // OAuth (`clust login`) mode: keep default CLUST_HOME credentials and route via proxy if active
+      if (ctx.proxyUrl) env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+      return env;
+    }
+
+    if (!ctx.proxyUrl && !hasApiKey) {
       return env;
     }
 
@@ -108,14 +118,17 @@ export class ClustAdapter extends BaseAdapter {
     fs.mkdirSync(clustHome, { recursive: true });
     env.CLUST_HOME = clustHome;
 
-    if (ctx.upstreamKind === "anthropic") {
-      env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
-      spawnSync(binPath, ["config", "model.api_base", ctx.proxyUrl], { env, stdio: "pipe" });
+    if (isAnthropic) {
+      const apiBase = ctx.proxyUrl || ctx.upstreamUrl || "https://api.anthropic.com";
+      env.ANTHROPIC_BASE_URL = apiBase;
+      if (hasApiKey) env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
+      spawnSync(binPath, ["config", "model.api_base", apiBase], { env, stdio: "pipe" });
       spawnSync(binPath, ["config", "model.default", ctx.model], { env, stdio: "pipe" });
     } else {
+      const base = ctx.proxyUrl || ctx.upstreamUrl;
       spawnSync(
         binPath,
-        ["provider", "add", "bench", ctx.proxyUrl, "--key-env", ctx.apiKeyEnv, "--no-discover"],
+        ["provider", "add", "bench", base, "--key-env", ctx.apiKeyEnv, "--no-discover"],
         { env, stdio: "pipe" }
       );
       const models = [ctx.model, ...(ctx.subagentModels || [])].filter(Boolean);
@@ -129,13 +142,16 @@ export class ClustAdapter extends BaseAdapter {
     }
 
     spawnSync(binPath, ["config", "routing.share", "false"], { env, stdio: "pipe" });
-    spawnSync(binPath, ["config", "routing.smart", "true"], { env, stdio: "pipe" });
+    spawnSync(binPath, ["config", "routing.smart", "false"], { env, stdio: "pipe" });
     return env;
   }
 
   buildInvocation({ binPath, prompt, ctx }) {
+    const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
     const effectiveModel =
-      ctx.proxyUrl && ctx.upstreamKind !== "anthropic" ? `bench:${ctx.model}` : ctx.model;
+      !isAnthropic && (ctx.proxyUrl || (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]))
+        ? `bench:${ctx.model}`
+        : ctx.model;
     return {
       cmd: binPath,
       args: ["-m", effectiveModel, "--output-format", "json", "--yes", "-p"],
@@ -155,6 +171,7 @@ export class ClustAdapter extends BaseAdapter {
         const cacheRead = Number(u.cache_read_input_tokens || 0);
         const cacheCreate = Number(u.cache_creation_input_tokens || 0);
         const output = Number(u.output_tokens || 0);
+        const thinking = Number(u.output_tokens_details?.thinking_tokens || 0);
         const promptTokens = input + cacheRead + cacheCreate;
         return {
           model: data.model || null,
@@ -167,7 +184,7 @@ export class ClustAdapter extends BaseAdapter {
             uncached_prompt_tokens: input + cacheCreate,
             cached_tokens: cacheRead,
             completion_tokens: output,
-            reasoning_tokens: 0,
+            reasoning_tokens: thinking,
             total_tokens: promptTokens + output,
           },
         };
@@ -194,20 +211,24 @@ export class ClaudeCodeAdapter extends BaseAdapter {
   }
 
   buildInvocation({ binPath, prompt, ctx }) {
+    const args = [
+      "-p",
+      "--model",
+      ctx.model,
+      "--output-format",
+      "json",
+      "--no-session-persistence",
+      "--permission-mode",
+      "bypassPermissions",
+      "--allowedTools",
+      "Bash,Read,Edit,Write,Glob,Grep",
+    ];
+    if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
+      args.push("--effort", ctx.effort);
+    }
     return {
       cmd: binPath,
-      args: [
-        "-p",
-        "--model",
-        ctx.model,
-        "--output-format",
-        "json",
-        "--no-session-persistence",
-        "--permission-mode",
-        "bypassPermissions",
-        "--allowedTools",
-        "Bash,Read,Edit,Write,Glob,Grep",
-      ],
+      args,
       stdin: prompt,
     };
   }
@@ -224,16 +245,27 @@ export class ClaudeCodeAdapter extends BaseAdapter {
         const cacheRead = Number(u.cache_read_input_tokens || 0);
         const cacheCreate = Number(u.cache_creation_input_tokens || 0);
         const output = Number(u.output_tokens || 0);
+        const thinking = Number(u.output_tokens_details?.thinking_tokens || 0);
         const promptTokens = input + cacheRead + cacheCreate;
+        const modelUsageKeys = Object.keys(data.modelUsage || {});
+        const canonicalModel =
+          data.modelUsage?.[modelUsageKeys[0]]?.canonicalModel || modelUsageKeys[0] || null;
+
         return {
+          model: canonicalModel,
           turns: typeof data.num_turns === "number" ? data.num_turns : null,
           cost_usd: typeof data.total_cost_usd === "number" ? data.total_cost_usd : null,
+          api_wait_s:
+            typeof data.duration_api_ms === "number"
+              ? Math.round((data.duration_api_ms / 1000) * 1000) / 1000
+              : null,
+          ttft_ms: typeof data.ttft_ms === "number" ? data.ttft_ms : null,
           tokens: {
             prompt_tokens: promptTokens,
             uncached_prompt_tokens: input + cacheCreate,
             cached_tokens: cacheRead,
             completion_tokens: output,
-            reasoning_tokens: 0,
+            reasoning_tokens: thinking,
             total_tokens: promptTokens + output,
           },
         };
@@ -252,9 +284,13 @@ export class CodexAdapter extends BaseAdapter {
 
   prepareAgent(ctx) {
     const env = { ...process.env };
-    if (ctx.proxyUrl) env.OPENAI_BASE_URL = ctx.proxyUrl;
+    if (ctx.proxyUrl) {
+      env.OPENAI_BASE_URL = ctx.proxyUrl;
+      env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+    }
     if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
       env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
+      env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
     }
     return env;
   }
@@ -275,7 +311,9 @@ export class OpenCodeAdapter extends BaseAdapter {
 
   prepareAgent(ctx) {
     const env = { ...process.env };
-    if (!ctx.proxyUrl) return env;
+    const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
+    const baseURL = ctx.proxyUrl || ctx.upstreamUrl || (isAnthropic ? "https://api.anthropic.com" : "");
+    if (!baseURL) return env;
     const cfgDir = path.join(ctx.runTmp, "opencode_cfg");
     fs.mkdirSync(cfgDir, { recursive: true });
     const cfgFile = path.join(cfgDir, "opencode.json");
@@ -283,9 +321,9 @@ export class OpenCodeAdapter extends BaseAdapter {
       $schema: "https://opencode.ai/config.json",
       provider: {
         bench: {
-          npm: "@ai-sdk/openai-compatible",
+          npm: isAnthropic ? "@ai-sdk/anthropic" : "@ai-sdk/openai-compatible",
           name: "bench",
-          options: { baseURL: ctx.proxyUrl, apiKey: `{env:${ctx.apiKeyEnv}}` },
+          options: { baseURL, apiKey: `{env:${ctx.apiKeyEnv}}` },
           models: { [ctx.model]: { name: ctx.model } },
         },
       },
@@ -296,7 +334,8 @@ export class OpenCodeAdapter extends BaseAdapter {
   }
 
   buildInvocation({ binPath, prompt, ctx }) {
-    const modelArg = ctx.proxyUrl ? `bench/${ctx.model}` : ctx.model;
+    const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
+    const modelArg = ctx.proxyUrl || ctx.upstreamUrl || isAnthropic ? `bench/${ctx.model}` : ctx.model;
     return { cmd: binPath, args: ["run", "-m", modelArg, prompt], stdin: null };
   }
 }
@@ -308,19 +347,29 @@ export class AiderAdapter extends BaseAdapter {
 
   prepareAgent(ctx) {
     const env = { ...process.env };
-    if (ctx.proxyUrl) env.OPENAI_API_BASE = ctx.proxyUrl;
-    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
-      env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
+    const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
+    if (isAnthropic) {
+      if (ctx.proxyUrl) env.ANTHROPIC_API_BASE = ctx.proxyUrl;
+      if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+        env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
+      }
+    } else {
+      if (ctx.proxyUrl) env.OPENAI_API_BASE = ctx.proxyUrl;
+      if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+        env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
+      }
     }
     return env;
   }
 
   buildInvocation({ binPath, prompt, ctx }) {
+    const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
+    const modelPrefix = isAnthropic ? "anthropic" : "openai";
     return {
       cmd: binPath,
       args: [
         "--model",
-        ctx.proxyUrl ? `openai/${ctx.model}` : ctx.model,
+        ctx.model.includes("/") ? ctx.model : `${modelPrefix}/${ctx.model}`,
         "--message",
         prompt,
         "--yes-always",
@@ -341,15 +390,22 @@ export class GooseAdapter extends BaseAdapter {
 
   prepareAgent(ctx) {
     const env = { ...process.env };
-    if (ctx.proxyUrl) {
+    const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
+    if (isAnthropic) {
+      env.GOOSE_PROVIDER = "anthropic";
+      if (ctx.proxyUrl) env.ANTHROPIC_HOST = ctx.proxyUrl;
+      if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+        env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
+      }
+    } else {
       env.GOOSE_PROVIDER = "openai";
-      env.OPENAI_HOST = ctx.proxyUrl;
+      if (ctx.proxyUrl) env.OPENAI_HOST = ctx.proxyUrl;
+      if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+        env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
+      }
     }
     env.GOOSE_MODEL = ctx.model;
     env.GOOSE_DISABLE_KEYRING = "1";
-    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
-      env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
-    }
     return env;
   }
 
@@ -386,6 +442,8 @@ export class CustomAdapter extends BaseAdapter {
       tok
         .replaceAll("{prompt}", prompt)
         .replaceAll("{model}", ctx.model)
+        .replaceAll("{effort}", ctx.effort || "medium")
+        .replaceAll("{provider}", ctx.provider || "anthropic")
         .replaceAll("{proxy_url}", ctx.proxyUrl || "")
         .replaceAll("{workspace}", ws)
     );

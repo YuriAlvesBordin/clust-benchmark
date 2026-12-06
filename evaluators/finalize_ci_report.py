@@ -39,9 +39,12 @@ def load_eval_json(path: Path, task_id: str) -> dict[str, Any]:
 
 def build_step_summary(report: dict[str, Any]) -> str:
     agent = report["agent"]
+    model = agent["model"]
     summary = report["summary"]
+    effort = model.get("effort", "medium")
+    provider = model.get("provider", "anthropic")
     lines = [
-        f"## Clust Benchmark CI Scorecard — `{agent['name']}` (`{agent['model']['primary']}`)",
+        f"## Clust Benchmark CI Scorecard — `{agent['name']}` (`{provider}` / `{model['primary']}` @ `{effort}`)",
         "",
         f"**Overall Score:** `{summary['overall_score']} / {summary['max_possible_score']}` (`{summary['score_pct']}%`)  ",
         f"**Tasks Passed (>=70/100):** `{summary['tasks_passed_ci']} / {summary['tasks_total']}`  ",
@@ -138,7 +141,9 @@ def main() -> int:
     out_summary.parent.mkdir(parents=True, exist_ok=True)
     summary_payload = {
         "agent": report["agent"]["name"],
+        "provider": report["agent"]["model"].get("provider", "anthropic"),
         "model": report["agent"]["model"]["primary"],
+        "effort": report["agent"]["model"].get("effort", "medium"),
         "branch": report["benchmark"].get("branch"),
         "overall_score": total_score,
         "max_possible_score": max_possible,

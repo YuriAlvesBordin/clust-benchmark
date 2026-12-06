@@ -39,10 +39,14 @@ export function sanitizeBranchSlug(raw) {
 
 export function buildReportMarkdown(report) {
   const lines = [];
-  lines.push(`# Benchmark Report: ${report.agent.name} (${report.agent.model.primary})`);
+  const effort = report.agent?.model?.effort || "medium";
+  const provider = report.agent?.model?.provider || "anthropic";
+  lines.push(`# Benchmark Report: ${report.agent.name} (${report.agent.model.primary} @ ${effort})`);
   lines.push("");
   lines.push(`- **Benchmark ID**: \`${report.benchmark.id}\``);
   lines.push(`- **Branch**: \`${report.benchmark.branch || "unassigned"}\``);
+  lines.push(`- **Provider**: \`${provider}\``);
+  lines.push(`- **Effort**: \`${effort}\` (proxy enforced: \`${Boolean(report.agent?.model?.effort_enforced_by_proxy)}\`)`);
   lines.push(`- **Agent Version**: \`${report.agent.version}\``);
   lines.push(`- **Telemetry Source**: \`${report.agent.telemetry_source}\``);
   lines.push(`- **Started**: ${report.benchmark.started_at}`);
@@ -109,7 +113,7 @@ export function publishRunBranch({ repoDir, runDir, branchName, push = false }) 
   const resolvedBranch =
     branchName ||
     report.benchmark?.branch ||
-    `agent/${sanitizeBranchSlug(`${report.agent.name}--${report.agent.model.primary}`)}`;
+    `agent/${sanitizeBranchSlug(`${report.agent.name}--${report.agent.model.primary}--${report.agent.model.effort || "medium"}`)}`;
 
   if (!resolvedBranch.startsWith("agent/")) {
     throw new Error(`Submission branch must start with "agent/", got "${resolvedBranch}"`);

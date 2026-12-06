@@ -73,7 +73,9 @@ export function generateLeaderboard({ repoDir, inputDir = null, outMd = "LEADERB
 
     return {
       agent: report.agent?.name || "unknown",
+      provider: report.agent?.model?.provider || "anthropic",
       model: report.agent?.model?.primary || "unknown",
+      effort: report.agent?.model?.effort || "medium",
       branch,
       overall_score: overallScore,
       max_score: maxScore,
@@ -111,12 +113,12 @@ export function generateLeaderboard({ repoDir, inputDir = null, outMd = "LEADERB
   );
   md.push("");
   md.push(
-    "| Rank | Agent | Model | Overall Score | Tetris (/100) | Conway (/100) | Liquid (/100) | Total Tokens | Tokens / Pt | Total Wall (s) | Branch |"
+    "| Rank | Agent | Provider | Model | Effort | Overall Score | Tetris (/100) | Conway (/100) | Liquid (/100) | Total Tokens | Tokens / Pt | Total Wall (s) | Branch |"
   );
-  md.push("|---|---|---|---|---|---|---|---|---|---|---|");
+  md.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 
   if (rows.length === 0) {
-    md.push("| — | *Pending first evaluated run* | — | — | — | — | — | — | — | — | — |");
+    md.push("| — | *Pending first evaluated run* | — | — | — | — | — | — | — | — | — | — | — |");
   } else {
     rows.forEach((r, idx) => {
       const rank = r.overall_score !== null ? String(idx + 1) : "—";
@@ -127,7 +129,7 @@ export function generateLeaderboard({ repoDir, inputDir = null, outMd = "LEADERB
       const fmtTpp = r.tokens_per_quality_point !== null ? r.tokens_per_quality_point.toLocaleString("en-US") : "—";
       const branchLink = `[\`${r.branch}\`](../../tree/${r.branch})`;
       md.push(
-        `| ${rank} | \`${r.agent}\` | \`${r.model}\` | ${overall} | ${fmtScore(r.tetris_score)} | ${fmtScore(r.conway_score)} | ${fmtScore(r.liquid_score)} | ${fmtTok} | ${fmtTpp} | ${r.total_wall_s} | ${branchLink} |`
+        `| ${rank} | \`${r.agent}\` | \`${r.provider}\` | \`${r.model}\` | \`${r.effort}\` | ${overall} | ${fmtScore(r.tetris_score)} | ${fmtScore(r.conway_score)} | ${fmtScore(r.liquid_score)} | ${fmtTok} | ${fmtTpp} | ${r.total_wall_s} | ${branchLink} |`
       );
     });
   }

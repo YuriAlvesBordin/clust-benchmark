@@ -1,8 +1,10 @@
 /**
  * Zero-dependency wire-level HTTP/HTTPS telemetry proxy for AI coding agent benchmarks.
  *
- * Supports OpenAI Chat Completions, OpenAI Responses API, Anthropic Messages API,
- * and Ollama endpoints. Strips/never logs authorization headers or prompt contents.
+ * Supports Anthropic Messages API (default single-provider benchmark), OpenAI Chat
+ * Completions, OpenAI Responses API, and Ollama endpoints.
+ * Strips/never logs authorization headers or prompt contents, and optionally injects
+ * `output_config.effort` on Anthropic requests for fair apples-to-apples effort control.
  */
 import http from "node:http";
 import https from "node:https";
@@ -168,6 +170,11 @@ function parseUsageFromOpenAI(obj) {
   };
 }
 
+function extractAnthropicThinking(u) {
+  if (!u || typeof u !== "object") return 0;
+  return Number(u.output_tokens_details?.thinking_tokens ?? u.thinking_tokens ?? 0);
+}
+
 function parseSseAndJsonResponse(rawBuffer, apiKind) {
   const text = rawBuffer.toString("utf8");
   let model = null;
@@ -178,7 +185,7 @@ function parseSseAndJsonResponse(rawBuffer, apiKind) {
   // OpenAI / Anthropic SSE
   if (text.includes("data:") || text.includes("event:")) {
     const partialToolArgs = new Map();
-    const anthropicInputUsage = { input: 0, cacheRead: 0, cacheCreate: 0, output: 0 };
+    const anthropicInputUsage = { input: 0, cacheRead: 0, cacheCreate: 0, output: 0, thinking: 0 };
 
     for (const rawLine of text.split(/\r?\n/)) {
       const line = rawLine.trim();
@@ -203,8 +210,10 @@ function parseSseAndJsonResponse(rawBuffer, apiKind) {
           anthropicInputUsage.cacheRead = Number(u.cache_read_input_tokens || 0);
           anthropicInputUsage.cacheCreate = Number(u.cache_creation_input_tokens || 0);
           anthropicInputUsage.output = Math.max(anthropicInputUsage.output, Number(u.output_tokens || 0));
+          anthropicInputUsage.thinking = Math.max(anthropicInputUsage.thinking, extractAnthropicThinking(u));
         } else if (ev.type === "message_delta" && ev.usage) {
           anthropicInputUsage.output = Math.max(anthropicInputUsage.output, Number(ev.usage.output_tokens || 0));
+          anthropicInputUsage.thinking = Math.max(anthropicInputUsage.thinking, extractAnthropicThinking(ev.usage));
         } else if (ev.type === "content_block_start" && ev.content_block?.type === "tool_use") {
           emittedCalls.push({ id: ev.content_block.id || null, name: ev.content_block.name || "unknown" });
         }
@@ -212,7 +221,6 @@ function parseSseAndJsonResponse(rawBuffer, apiKind) {
         const u = parseUsageFromOpenAI(ev);
         if (u) usage = u;
 
-        // OpenAI Chat Completions delta tool_calls
         const deltaCalls = ev.choices?.[0]?.delta?.tool_calls;
         if (Array.isArray(deltaCalls)) {
           for (const tc of deltaCalls) {
@@ -226,7 +234,6 @@ function parseSseAndJsonResponse(rawBuffer, apiKind) {
             if (typeof tc.function?.arguments === "string") rec.args += tc.function.arguments;
           }
         }
-        // OpenAI Responses API completed item
         if (ev.type === "response.output_item.done" && ev.item?.type === "function_call") {
           emittedCalls.push({ id: ev.item.call_id || ev.item.id || null, name: ev.item.name || "unknown" });
           if (typeof ev.item.arguments === "string" && ev.item.arguments.trim()) {
@@ -248,7 +255,7 @@ function parseSseAndJsonResponse(rawBuffer, apiKind) {
         cached_tokens: anthropicInputUsage.cacheRead,
         uncached_prompt_tokens: anthropicInputUsage.input + anthropicInputUsage.cacheCreate,
         completion_tokens: completion,
-        reasoning_tokens: 0,
+        reasoning_tokens: anthropicInputUsage.thinking,
         total_tokens: prompt + completion,
       };
     }
@@ -278,13 +285,14 @@ function parseSseAndJsonResponse(rawBuffer, apiKind) {
       const cacheRead = Number(u.cache_read_input_tokens || 0);
       const cacheCreate = Number(u.cache_creation_input_tokens || 0);
       const completion = Number(u.output_tokens || 0);
+      const thinking = extractAnthropicThinking(u);
       const prompt = input + cacheRead + cacheCreate;
       usage = {
         prompt_tokens: prompt,
         cached_tokens: cacheRead,
         uncached_prompt_tokens: input + cacheCreate,
         completion_tokens: completion,
-        reasoning_tokens: 0,
+        reasoning_tokens: thinking,
         total_tokens: prompt + completion,
       };
       if (Array.isArray(obj.content)) {
@@ -348,10 +356,11 @@ function parseSseAndJsonResponse(rawBuffer, apiKind) {
 }
 
 export class TelemetryProxy {
-  constructor({ upstreamUrl, apiKey = "", logFile = null }) {
+  constructor({ upstreamUrl, apiKey = "", logFile = null, enforceEffort = null }) {
     this.upstreamUrl = upstreamUrl.replace(/\/+$/, "");
     this.apiKey = apiKey;
     this.logFile = logFile;
+    this.enforceEffort = enforceEffort;
     this.currentTaskId = "default";
     this.eventsByTask = new Map();
     this.seenToolOutcomesByTask = new Map();
@@ -393,12 +402,27 @@ export class TelemetryProxy {
       const apiKind = detectApiKind(req.url || "/");
       let reqJson = null;
       let reqModel = "unknown";
+      let clientEffort = null;
+      let effectiveEffort = null;
 
       if (bodyBuf.length > 0 && (req.headers["content-type"] || "").includes("json")) {
         try {
           reqJson = JSON.parse(bodyBuf.toString("utf8"));
           if (typeof reqJson.model === "string") reqModel = reqJson.model;
-          if (reqJson.stream === true && apiKind === "openai_chat") {
+
+          if (apiKind === "anthropic" && req.method === "POST") {
+            clientEffort = reqJson.output_config?.effort ?? null;
+            if (this.enforceEffort && this.enforceEffort !== "off") {
+              reqJson.output_config = {
+                ...(reqJson.output_config || {}),
+                effort: this.enforceEffort,
+              };
+              effectiveEffort = this.enforceEffort;
+              bodyBuf = Buffer.from(JSON.stringify(reqJson), "utf8");
+            } else {
+              effectiveEffort = clientEffort;
+            }
+          } else if (reqJson.stream === true && apiKind === "openai_chat") {
             reqJson.stream_options = { ...(reqJson.stream_options || {}), include_usage: true };
             bodyBuf = Buffer.from(JSON.stringify(reqJson), "utf8");
           }
@@ -479,6 +503,8 @@ export class TelemetryProxy {
               status: upRes.statusCode || 502,
               latency_ms: latencyMs,
               ttft_ms: firstByteMs,
+              client_effort: clientEffort,
+              effective_effort: effectiveEffort,
               ...usage,
               emitted_tool_calls: parsed.emittedCalls,
               malformed_json: parsed.malformedJson,
@@ -508,6 +534,8 @@ export class TelemetryProxy {
           status: 502,
           latency_ms: latencyMs,
           ttft_ms: null,
+          client_effort: clientEffort,
+          effective_effort: effectiveEffort,
           prompt_tokens: 0,
           cached_tokens: 0,
           uncached_prompt_tokens: 0,
@@ -595,6 +623,7 @@ export class TelemetryProxy {
         status: ev.status,
         latency_ms: ev.latency_ms,
         ttft_ms: ev.ttft_ms,
+        effective_effort: ev.effective_effort ?? null,
         prompt_tokens: ev.prompt_tokens,
         cached_tokens: ev.cached_tokens,
         completion_tokens: ev.completion_tokens,
@@ -624,6 +653,7 @@ export class TelemetryProxy {
     return {
       events,
       timeline,
+      effort_enforced: Boolean(this.enforceEffort && this.enforceEffort !== "off"),
       api_wait_s: Math.round((apiWaitMs / 1000) * 1000) / 1000,
       api_errors: errors,
       tokens,

@@ -10,6 +10,8 @@ import { parseYaml, stringifyYaml } from "../harness/yaml.mjs";
 import { TelemetryProxy, classifyToolResult } from "../harness/proxy.mjs";
 import { collectWorkspaceArtifacts } from "../harness/collector.mjs";
 import { auditSubmission } from "../evaluators/security_guard.mjs";
+import { ClaudeCodeAdapter } from "../harness/adapters.mjs";
+import { loadBenchmarkConfig } from "../harness/cli.mjs";
 
 test("yaml roundtrip handles nested objects, lists, multiline strings, and special scalars", () => {
   const obj = {
@@ -32,6 +34,61 @@ test("yaml roundtrip handles nested objects, lists, multiline strings, and speci
   assert.deepEqual(parsed, obj);
 });
 
+test("benchmark.config.yaml defaults to single-provider Anthropic Sonnet + Haiku at medium effort", () => {
+  const cfg = loadBenchmarkConfig();
+  assert.equal(cfg.provider.name, "anthropic");
+  assert.equal(cfg.provider.enforce_single_provider, true);
+  assert.equal(cfg.defaults.effort, "medium");
+  assert.equal(cfg.defaults.enforce_effort_in_proxy, true);
+  assert.deepEqual(
+    cfg.models.map((m) => [m.id, m.effort]),
+    [
+      ["claude-sonnet-5-5", "medium"],
+      ["claude-haiku-5-5", "medium"],
+    ]
+  );
+});
+
+test("ClaudeCodeAdapter enforces --effort flag and parses Anthropic JSON telemetry", () => {
+  const adapter = new ClaudeCodeAdapter();
+  const inv = adapter.buildInvocation({
+    binPath: "claude",
+    prompt: "Build tetris",
+    ctx: { model: "claude-sonnet-5-5", effort: "medium" },
+  });
+  assert.ok(inv.args.includes("--effort"));
+  assert.equal(inv.args[inv.args.indexOf("--effort") + 1], "medium");
+  assert.equal(inv.args[inv.args.indexOf("--model") + 1], "claude-sonnet-5-5");
+
+  const parsed = adapter.parseOutput(
+    JSON.stringify({
+      duration_api_ms: 1500,
+      num_turns: 3,
+      total_cost_usd: 0.125,
+      ttft_ms: 420,
+      usage: {
+        input_tokens: 100,
+        cache_creation_input_tokens: 50,
+        cache_read_input_tokens: 200,
+        output_tokens: 40,
+        output_tokens_details: { thinking_tokens: 15 },
+      },
+      modelUsage: {
+        "claude-sonnet-5-5": { canonicalModel: "claude-sonnet-5-5" },
+      },
+    })
+  );
+  assert.equal(parsed.model, "claude-sonnet-5-5");
+  assert.equal(parsed.turns, 3);
+  assert.equal(parsed.api_wait_s, 1.5);
+  assert.equal(parsed.ttft_ms, 420);
+  assert.equal(parsed.tokens.prompt_tokens, 350);
+  assert.equal(parsed.tokens.cached_tokens, 200);
+  assert.equal(parsed.tokens.completion_tokens, 40);
+  assert.equal(parsed.tokens.reasoning_tokens, 15);
+  assert.equal(parsed.tokens.total_tokens, 390);
+});
+
 test("classifyToolResult catches errors while ignoring numbered source listings", () => {
   assert.deepEqual(classifyToolResult("1 | def error():\n2 |   return 'fatal'\n", null), [false, "ok"]);
   assert.deepEqual(classifyToolResult(JSON.stringify({ is_error: true, error: "boom" }), null), [true, "json_is_error"]);
@@ -39,26 +96,29 @@ test("classifyToolResult catches errors while ignoring numbered source listings"
   assert.deepEqual(classifyToolResult("Error: permission denied", null), [true, "error_prefix"]);
 });
 
-test("TelemetryProxy captures OpenAI SSE usage, tool calls, and redacts auth", async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-proxy-test-"));
+test("TelemetryProxy injects Anthropic medium effort, parses Anthropic SSE, and redacts keys", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-proxy-anth-"));
   const logFile = path.join(tmpDir, "proxy_usage.jsonl");
-  let sawIncludeUsage = false;
+  let capturedEffort = null;
 
   const mockUpstream = http.createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      if (body.stream_options?.include_usage === true) sawIncludeUsage = true;
+      capturedEffort = body.output_config?.effort ?? null;
 
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write(
-        'data: {"id":"1","model":"mock-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"fs_write","arguments":"{\\"path\\":\\"a.py\\"}"}}]}}]}\n\n'
+        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":{"input_tokens":50,"cache_read_input_tokens":100,"cache_creation_input_tokens":20,"output_tokens":1}}}\n\n'
       );
       res.write(
-        'data: {"id":"1","model":"mock-model","choices":[],"usage":{"prompt_tokens":120,"completion_tokens":35,"total_tokens":155,"prompt_tokens_details":{"cached_tokens":20}}}\n\n'
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Write"}}\n\n'
       );
-      res.write("data: [DONE]\n\n");
+      res.write(
+        'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":30,"output_tokens_details":{"thinking_tokens":12}}}\n\n'
+      );
+      res.write('event: message_stop\ndata: {"type":"message_stop"}\n\n');
       res.end();
     });
   });
@@ -67,41 +127,39 @@ test("TelemetryProxy captures OpenAI SSE usage, tool calls, and redacts auth", a
   const upPort = mockUpstream.address().port;
 
   const proxy = new TelemetryProxy({
-    upstreamUrl: `http://127.0.0.1:${upPort}/v1`,
-    apiKey: "nvapi-secret-test-key-1234567890",
+    upstreamUrl: `http://127.0.0.1:${upPort}`,
+    apiKey: "sk-ant-secret-test-key-1234567890",
     logFile,
+    enforceEffort: "medium",
   });
   const proxyUrl = await proxy.start();
   proxy.setTask("ascii-tetris");
 
   try {
-    const resp = await fetch(`${proxyUrl}/v1/chat/completions`, {
+    const resp = await fetch(`${proxyUrl}/v1/messages`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model: "mock-model",
+        model: "claude-sonnet-5-5",
         stream: true,
-        messages: [
-          { role: "assistant", tool_calls: [{ id: "call_0", function: { name: "bash" } }] },
-          { role: "tool", tool_call_id: "call_0", content: "ok" },
-          { role: "user", content: "continue" },
-        ],
+        messages: [{ role: "user", content: "hello" }],
       }),
     });
     await resp.text();
 
-    assert.equal(sawIncludeUsage, true);
+    assert.equal(capturedEffort, "medium");
     const summary = proxy.getTaskSummary("ascii-tetris");
-    assert.equal(summary.events.length, 1);
-    assert.equal(summary.tokens.prompt_tokens, 120);
-    assert.equal(summary.tokens.cached_tokens, 20);
-    assert.equal(summary.tokens.completion_tokens, 35);
-    assert.equal(summary.tokens.total_tokens, 155);
+    assert.equal(summary.effort_enforced, true);
+    assert.equal(summary.events[0].effective_effort, "medium");
+    assert.equal(summary.tokens.prompt_tokens, 170);
+    assert.equal(summary.tokens.cached_tokens, 100);
+    assert.equal(summary.tokens.completion_tokens, 30);
+    assert.equal(summary.tokens.reasoning_tokens, 12);
+    assert.equal(summary.tokens.total_tokens, 200);
     assert.equal(summary.tool_calls.emitted, 1);
-    assert.equal(summary.tool_calls.succeeded, 1);
 
     const logContent = fs.readFileSync(logFile, "utf8");
-    assert.equal(logContent.includes("nvapi-secret"), false);
+    assert.equal(logContent.includes("sk-ant-secret"), false);
   } finally {
     await proxy.stop();
     await new Promise((resolve) => mockUpstream.close(resolve));
@@ -117,7 +175,7 @@ test("collector excludes agent internals and security_guard blocks leaks and has
     fs.mkdirSync(path.join(ws, ".clust"), { recursive: true });
     fs.mkdirSync(path.join(ws, "__pycache__"), { recursive: true });
     fs.writeFileSync(path.join(ws, ".clust", "config.toml"), "secret = true\n");
-    fs.writeFileSync(path.join(ws, ".env"), "OPENAI_API_KEY=sk-proj-12345678901234567890\n");
+    fs.writeFileSync(path.join(ws, ".env"), "ANTHROPIC_API_KEY=sk-ant-12345678901234567890\n");
     fs.writeFileSync(path.join(ws, "Cargo.toml"), "[package]\nname='clust'\n");
     fs.writeFileSync(path.join(ws, "engine.py"), "# comment\ndef ok():\n    return 1\n");
 
@@ -140,16 +198,14 @@ test("collector excludes agent internals and security_guard blocks leaks and has
     const cleanAudit = auditSubmission({ dir: sub, yamlPath, verifyHashes: true, strictLayout: true });
     assert.equal(cleanAudit.passed, true);
 
-    // Tamper file hash
     fs.writeFileSync(path.join(sub, "projects", "ascii-tetris", "engine.py"), "# tampered\n");
     const tamperAudit = auditSubmission({ dir: sub, yamlPath, verifyHashes: true, strictLayout: true });
     assert.equal(tamperAudit.passed, false);
     assert.equal(tamperAudit.hash_mismatches.length > 0, true);
 
-    // Restore file and inject leaked Rust file + API key
     fs.writeFileSync(path.join(sub, "projects", "ascii-tetris", "engine.py"), "# comment\ndef ok():\n    return 1\n");
     fs.writeFileSync(path.join(sub, "projects", "ascii-tetris", "leak.rs"), "fn main() {}\n");
-    fs.writeFileSync(path.join(sub, "projects", "ascii-tetris", "secret.txt"), "nvapi-abcdefghijklmnopqrstuvwxyz12345\n");
+    fs.writeFileSync(path.join(sub, "projects", "ascii-tetris", "secret.txt"), "sk-ant-abcdefghijklmnopqrstuvwxyz12345\n");
     const leakAudit = auditSubmission({ dir: sub, yamlPath, verifyHashes: false, strictLayout: true });
     assert.equal(leakAudit.passed, false);
     assert.equal(leakAudit.leaked_agent_source_detected, true);

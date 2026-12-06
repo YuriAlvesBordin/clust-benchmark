@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Main CLI for clust-benchmark: run agents, publish dedicated agent/* branches,
- * run security audits, and regenerate the leaderboard.
+ * Main CLI for clust-benchmark: run agents under a configurable single-provider
+ * Anthropic standard (default: claude-sonnet-5-5 + claude-haiku-5-5 @ medium effort),
+ * publish dedicated agent/* branches, run security audits, and regenerate the leaderboard.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -15,11 +16,36 @@ import { collectWorkspaceArtifacts } from "./collector.mjs";
 import { generateLeaderboard } from "./leaderboard.mjs";
 import { TelemetryProxy } from "./proxy.mjs";
 import { buildReportMarkdown, publishRunBranch, sanitizeBranchSlug } from "./publisher.mjs";
-import { stringifyYaml } from "./yaml.mjs";
+import { parseYaml, stringifyYaml } from "./yaml.mjs";
 import { auditSubmission } from "../evaluators/security_guard.mjs";
 
 const HARNESS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HARNESS_DIR, "..");
+const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, "benchmark.config.yaml");
+
+export function loadBenchmarkConfig(configPath = DEFAULT_CONFIG_PATH) {
+  if (!fs.existsSync(configPath)) {
+    return {
+      schema_version: "1.0.0",
+      provider: {
+        name: "anthropic",
+        upstream: "https://api.anthropic.com",
+        api_key_env: "ANTHROPIC_API_KEY",
+        enforce_single_provider: true,
+      },
+      defaults: {
+        effort: "medium",
+        enforce_effort_in_proxy: true,
+        timeout_seconds: 600,
+      },
+      models: [
+        { id: "claude-sonnet-5-5", tier: "sonnet", effort: "medium" },
+        { id: "claude-haiku-5-5", tier: "haiku", effort: "medium" },
+      ],
+    };
+  }
+  return parseYaml(fs.readFileSync(configPath, "utf8"));
+}
 
 function gitHeadSha(repoDir) {
   const r = spawnSync("git", ["rev-parse", "--short", "HEAD"], {
@@ -41,8 +67,9 @@ function detectPythonVersion() {
   return null;
 }
 
-function inferUpstreamKind(url) {
-  if (!url) return "native";
+function inferUpstreamKind(providerName, url) {
+  if (providerName) return providerName.toLowerCase();
+  if (!url) return "anthropic";
   const u = url.toLowerCase();
   if (u.includes("anthropic")) return "anthropic";
   if (u.includes("11434") || u.includes("ollama")) return "ollama";
@@ -143,80 +170,31 @@ function estimateCostUsd(modelName, tokens, pricesMap) {
   return round(cost, 6);
 }
 
-async function cmdRun(args) {
-  const opts = {
-    agent: "clust",
-    model: "",
-    upstream: "",
-    apiKeyEnv: "",
-    subagentModels: [],
-    tasks: null,
-    timeout: null,
-    outDir: "",
-    branch: null,
-    customCmd: null,
-    binPath: null,
-    prices: null,
-    publish: false,
-    push: false,
-  };
+async function runSingleModel({ opts, cfg, modelSpec, outDir, manifest, selectedTasks, adapter, binPath, footprint, pricesMap }) {
+  const effectiveEffort = opts.effort || modelSpec.effort || cfg.defaults?.effort || "medium";
+  const enforceEffortInProxy =
+    opts.enforceEffort !== null
+      ? opts.enforceEffort
+      : Boolean(cfg.defaults?.enforce_effort_in_proxy ?? true);
 
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === "--agent") opts.agent = args[++i];
-    else if (a === "--model") opts.model = args[++i];
-    else if (a === "--upstream") opts.upstream = args[++i];
-    else if (a === "--api-key-env") opts.apiKeyEnv = args[++i];
-    else if (a === "--subagent-models") opts.subagentModels = args[++i].split(",").map((s) => s.trim()).filter(Boolean);
-    else if (a === "--tasks") opts.tasks = new Set(args[++i].split(",").map((s) => s.trim()).filter(Boolean));
-    else if (a === "--timeout") opts.timeout = Number(args[++i]);
-    else if (a === "--out-dir") opts.outDir = args[++i];
-    else if (a === "--branch") opts.branch = args[++i];
-    else if (a === "--custom-cmd") opts.customCmd = args[++i];
-    else if (a === "--bin") opts.binPath = args[++i];
-    else if (a === "--prices") opts.prices = args[++i];
-    else if (a === "--publish") opts.publish = true;
-    else if (a === "--push") {
-      opts.publish = true;
-      opts.push = true;
-    }
-  }
-
-  if (!opts.model) {
-    throw new Error("--model is required (e.g. --model nim:nvidia/nemotron-3.5-super-vl-120b-a12b)");
-  }
-
-  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "tasks", "manifest.json"), "utf8"));
-  const selectedTasks = opts.tasks
-    ? manifest.tasks.filter((t) => opts.tasks.has(t.id))
-    : manifest.tasks;
-  if (selectedTasks.length === 0) {
-    throw new Error("No matching tasks selected");
-  }
-
-  const adapter = resolveAdapter(opts.agent, opts.customCmd);
-  const binPath = adapter.resolveBin(opts.binPath);
-  if (!binPath) {
-    throw new Error(`Executable for agent "${opts.agent}" not found on PATH`);
-  }
-
-  const slug = sanitizeBranchSlug(`${opts.agent}--${opts.model}`);
+  const slug = sanitizeBranchSlug(`${opts.agent}--${modelSpec.id}--${effectiveEffort}`);
   const runId = `${slug}-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-  const outDir = path.resolve(opts.outDir || path.join(REPO_ROOT, ".tmp", "runs", slug));
   fs.mkdirSync(outDir, { recursive: true });
   const runTmp = fs.mkdtempSync(path.join(os.tmpdir(), "clust-bench-run-"));
 
-  const pricesMap = loadPrices(opts.prices);
-  const footprint = measureFootprint(binPath);
+  const providerName = opts.provider || cfg.provider?.name || "anthropic";
+  const upstreamUrl = opts.upstream || cfg.provider?.upstream || "https://api.anthropic.com";
+  const apiKeyEnv = opts.apiKeyEnv || cfg.provider?.api_key_env || "ANTHROPIC_API_KEY";
 
   let proxy = null;
   let proxyUrl = null;
-  if (opts.upstream) {
-    const apiKey = opts.apiKeyEnv ? process.env[opts.apiKeyEnv] || "" : "";
+  if (!opts.noProxy && upstreamUrl) {
+    const apiKey = apiKeyEnv ? process.env[apiKeyEnv] || "" : "";
     proxy = new TelemetryProxy({
-      upstreamUrl: opts.upstream,
+      upstreamUrl,
       apiKey,
       logFile: path.join(outDir, "proxy_usage.jsonl"),
+      enforceEffort: enforceEffortInProxy ? effectiveEffort : null,
     });
     proxyUrl = await proxy.start();
   }
@@ -224,11 +202,16 @@ async function cmdRun(args) {
   const ctx = {
     agentName: opts.agent,
     binPath,
-    model: opts.model,
+    provider: providerName,
+    upstreamUrl,
+    upstreamKind: inferUpstreamKind(providerName, upstreamUrl),
+    model: modelSpec.id,
+    tier: modelSpec.tier || null,
+    effort: effectiveEffort,
+    enforceEffort: enforceEffortInProxy,
     subagentModels: opts.subagentModels,
-    upstreamKind: inferUpstreamKind(opts.upstream),
     proxyUrl,
-    apiKeyEnv: opts.apiKeyEnv,
+    apiKeyEnv,
     runTmp,
   };
 
@@ -241,7 +224,7 @@ async function cmdRun(args) {
   const allTtfts = [];
   const modelAgg = new Map();
   const toolAgg = new Map();
-  let telemetrySourceSet = new Set();
+  const telemetrySourceSet = new Set();
 
   try {
     for (const taskDef of selectedTasks) {
@@ -255,9 +238,12 @@ async function cmdRun(args) {
       if (proxy) proxy.setTask(taskDef.id);
 
       const inv = adapter.buildInvocation({ binPath, prompt, ws: wsDir, ctx });
-      const timeoutMs = (opts.timeout || taskDef.timeoutSeconds || 600) * 1000;
+      const timeoutMs =
+        (opts.timeout || taskDef.timeoutSeconds || cfg.defaults?.timeout_seconds || 600) * 1000;
 
-      console.log(`[bench] Running ${opts.agent} (${opts.model}) on "${taskDef.id}" (timeout ${timeoutMs / 1000}s)...`);
+      console.log(
+        `[bench] Running ${opts.agent} | provider=${providerName} | model=${modelSpec.id} | effort=${effectiveEffort} | task="${taskDef.id}" (timeout ${timeoutMs / 1000}s)...`
+      );
       const taskStartedAt = new Date().toISOString();
       const proc = await runAgentProcess({
         cmd: inv.cmd,
@@ -294,13 +280,17 @@ async function cmdRun(args) {
 
       let estCost = null;
       if (Object.keys(pricesMap).length > 0) {
-        estCost = estimateCostUsd(opts.model, tokens, pricesMap);
+        estCost = estimateCostUsd(modelSpec.id, tokens, pricesMap);
       } else if (typeof parsedStdout.cost_usd === "number" && parsedStdout.cost_usd > 0) {
         estCost = round(parsedStdout.cost_usd, 6);
       }
       tokens.est_cost_usd = estCost;
 
-      const apiWaitS = usedProxy ? proxyData.api_wait_s : 0;
+      const apiWaitS = usedProxy
+        ? proxyData.api_wait_s
+        : typeof parsedStdout.api_wait_s === "number"
+          ? parsedStdout.api_wait_s
+          : 0;
       const speedupX = proc.wallS > 0 && apiWaitS > 0 ? round(apiWaitS / proc.wallS, 3) : 1;
 
       if (usedProxy) {
@@ -310,7 +300,7 @@ async function cmdRun(args) {
         }
         for (const m of proxyData.byModel) {
           if (!modelAgg.has(m.model)) {
-            modelAgg.set(m.model, { ...m, est_cost_usd: null });
+            modelAgg.set(m.model, { ...m, est_cost_usd: estCost });
           } else {
             const cur = modelAgg.get(m.model);
             cur.requests += m.requests;
@@ -320,10 +310,12 @@ async function cmdRun(args) {
             cur.reasoning_tokens += m.reasoning_tokens;
             cur.total_tokens += m.total_tokens;
             cur.api_wait_s += m.api_wait_s;
+            if (estCost !== null) cur.est_cost_usd = round((cur.est_cost_usd || 0) + estCost, 6);
           }
         }
       } else if (usedAgentJson) {
-        const mName = parsedStdout.model || opts.model;
+        if (typeof parsedStdout.ttft_ms === "number") allTtfts.push(parsedStdout.ttft_ms);
+        const mName = parsedStdout.model || modelSpec.id;
         if (!modelAgg.has(mName)) {
           modelAgg.set(mName, {
             model: mName,
@@ -333,7 +325,7 @@ async function cmdRun(args) {
             completion_tokens: tokens.completion_tokens,
             reasoning_tokens: tokens.reasoning_tokens,
             total_tokens: tokens.total_tokens,
-            api_wait_s: proc.wallS,
+            api_wait_s: apiWaitS || proc.wallS,
             est_cost_usd: estCost,
           });
         } else {
@@ -342,8 +334,10 @@ async function cmdRun(args) {
           cur.prompt_tokens += tokens.prompt_tokens;
           cur.cached_tokens += tokens.cached_tokens;
           cur.completion_tokens += tokens.completion_tokens;
+          cur.reasoning_tokens += tokens.reasoning_tokens;
           cur.total_tokens += tokens.total_tokens;
-          cur.api_wait_s += proc.wallS;
+          cur.api_wait_s += apiWaitS || proc.wallS;
+          if (estCost !== null) cur.est_cost_usd = round((cur.est_cost_usd || 0) + estCost, 6);
         }
       }
 
@@ -378,13 +372,19 @@ async function cmdRun(args) {
 
       const status = proc.timedOut ? "timeout" : proc.exitCode === 0 ? "completed" : "failed";
 
-      // Save raw stdout/stderr locally in runTmp/logs (outside outDir/projects!) for debugging
-      fs.writeFileSync(path.join(outDir, `task_${taskDef.id}.exit.json`), JSON.stringify({
-        exitCode: proc.exitCode,
-        timedOut: proc.timedOut,
-        wallS: proc.wallS,
-        stderrTail: proc.stderr.slice(-1000),
-      }, null, 2));
+      fs.writeFileSync(
+        path.join(outDir, `task_${taskDef.id}.exit.json`),
+        JSON.stringify(
+          {
+            exitCode: proc.exitCode,
+            timedOut: proc.timedOut,
+            wallS: proc.wallS,
+            stderrTail: proc.stderr.slice(-1000),
+          },
+          null,
+          2
+        )
+      );
 
       console.log(
         `[bench] -> ${taskDef.id}: ${status} in ${proc.wallS}s | tokens=${tokens.total_tokens} | files=${artifacts.file_count} (${artifacts.total_code_lines} LOC)`
@@ -448,6 +448,11 @@ async function cmdRun(args) {
     total_tokens: taskReports.reduce((s, t) => s + t.tokens.total_tokens, 0),
   };
 
+  const sumCost = taskReports.reduce(
+    (acc, t) => (typeof t.tokens.est_cost_usd === "number" ? (acc ?? 0) + t.tokens.est_cost_usd : acc),
+    null
+  );
+
   const byModelArr = Array.from(modelAgg.values()).map((m) => ({
     ...m,
     api_wait_s: round(m.api_wait_s, 3),
@@ -507,9 +512,12 @@ async function cmdRun(args) {
       telemetry_source: telemetrySource,
       ...(opts.customCmd ? { command_template: opts.customCmd } : {}),
       model: {
-        primary: opts.model,
+        primary: modelSpec.id,
+        tier: modelSpec.tier || null,
+        effort: effectiveEffort,
+        effort_enforced_by_proxy: Boolean(proxy && enforceEffortInProxy && effectiveEffort !== "off"),
         subagent_models: opts.subagentModels,
-        provider: opts.upstream ? inferUpstreamKind(opts.upstream) : "configured",
+        provider: providerName,
       },
       footprint: {
         binary_size_mb: footprint.binary_size_mb,
@@ -524,7 +532,7 @@ async function cmdRun(args) {
       arch: os.arch(),
       cpu_model: os.cpus()[0]?.model || "unknown",
       cpu_cores: os.cpus().length,
-      ram_gb: round(os.totalmem() / (1024 ** 3), 2),
+      ram_gb: round(os.totalmem() / 1024 ** 3, 2),
       node_version: process.version,
       python_version: detectPythonVersion(),
     },
@@ -545,7 +553,7 @@ async function cmdRun(args) {
       },
       tokens: {
         ...totalTokensObj,
-        est_cost_usd: null,
+        est_cost_usd: sumCost !== null ? round(sumCost, 6) : null,
         by_model: byModelArr,
       },
       api_requests: {
@@ -584,7 +592,6 @@ async function cmdRun(args) {
     },
   };
 
-  // Write benchmark.yaml first, then run security audit & hash check
   const yamlPath = path.join(outDir, "benchmark.yaml");
   fs.writeFileSync(
     yamlPath,
@@ -623,6 +630,134 @@ async function cmdRun(args) {
       push: opts.push,
     });
     console.log(`[bench] Published branch ${pub.branch} (${pub.commit}) pushed=${pub.pushed}`);
+  }
+}
+
+async function cmdRun(args) {
+  const opts = {
+    configPath: DEFAULT_CONFIG_PATH,
+    agent: "clust",
+    provider: null,
+    upstream: null,
+    apiKeyEnv: null,
+    model: null,
+    models: null,
+    effort: null,
+    enforceEffort: null,
+    noProxy: false,
+    allowNonDefaultProvider: false,
+    subagentModels: [],
+    tasks: null,
+    timeout: null,
+    outDir: "",
+    branch: null,
+    customCmd: null,
+    binPath: null,
+    prices: null,
+    publish: false,
+    push: false,
+  };
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--config") opts.configPath = path.resolve(args[++i]);
+    else if (a === "--agent") opts.agent = args[++i];
+    else if (a === "--provider") opts.provider = args[++i];
+    else if (a === "--upstream") opts.upstream = args[++i];
+    else if (a === "--api-key-env") opts.apiKeyEnv = args[++i];
+    else if (a === "--model") opts.model = args[++i];
+    else if (a === "--models") opts.models = args[++i].split(",").map((s) => s.trim()).filter(Boolean);
+    else if (a === "--effort") opts.effort = args[++i];
+    else if (a === "--enforce-effort") opts.enforceEffort = true;
+    else if (a === "--no-enforce-effort") opts.enforceEffort = false;
+    else if (a === "--no-proxy") opts.noProxy = true;
+    else if (a === "--allow-non-default-provider") opts.allowNonDefaultProvider = true;
+    else if (a === "--subagent-models") opts.subagentModels = args[++i].split(",").map((s) => s.trim()).filter(Boolean);
+    else if (a === "--tasks") opts.tasks = new Set(args[++i].split(",").map((s) => s.trim()).filter(Boolean));
+    else if (a === "--timeout") opts.timeout = Number(args[++i]);
+    else if (a === "--out-dir") opts.outDir = args[++i];
+    else if (a === "--branch") opts.branch = args[++i];
+    else if (a === "--custom-cmd") opts.customCmd = args[++i];
+    else if (a === "--bin") opts.binPath = args[++i];
+    else if (a === "--prices") opts.prices = args[++i];
+    else if (a === "--publish") opts.publish = true;
+    else if (a === "--push") {
+      opts.publish = true;
+      opts.push = true;
+    }
+  }
+
+  const cfg = loadBenchmarkConfig(opts.configPath);
+  const cfgProvider = cfg.provider?.name || "anthropic";
+  if (cfg.provider?.enforce_single_provider && !opts.allowNonDefaultProvider) {
+    if (opts.provider && opts.provider !== cfgProvider) {
+      throw new Error(
+        `Single-provider policy enforces "${cfgProvider}" (got "${opts.provider}"). Pass --allow-non-default-provider or update benchmark.config.yaml to override.`
+      );
+    }
+    if (opts.upstream && cfg.provider?.upstream && opts.upstream !== cfg.provider.upstream) {
+      throw new Error(
+        `Single-provider policy enforces upstream "${cfg.provider.upstream}" (got "${opts.upstream}"). Pass --allow-non-default-provider or update benchmark.config.yaml to override.`
+      );
+    }
+  }
+
+  const cfgModelMap = new Map((cfg.models || []).map((m) => [m.id, m]));
+  let selectedModels;
+  if (opts.model) {
+    selectedModels = [cfgModelMap.get(opts.model) || { id: opts.model, tier: null, effort: opts.effort || cfg.defaults?.effort || "medium" }];
+  } else if (opts.models && opts.models.length > 0) {
+    selectedModels = opts.models.map(
+      (id) => cfgModelMap.get(id) || { id, tier: null, effort: opts.effort || cfg.defaults?.effort || "medium" }
+    );
+  } else {
+    selectedModels = cfg.models || [
+      { id: "claude-sonnet-5-5", tier: "sonnet", effort: "medium" },
+      { id: "claude-haiku-5-5", tier: "haiku", effort: "medium" },
+    ];
+  }
+
+  if (opts.branch && selectedModels.length > 1) {
+    throw new Error("--branch can only be used when running a single --model; multi-model runs auto-name each branch.");
+  }
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "tasks", "manifest.json"), "utf8"));
+  const selectedTasks = opts.tasks
+    ? manifest.tasks.filter((t) => opts.tasks.has(t.id))
+    : manifest.tasks;
+  if (selectedTasks.length === 0) {
+    throw new Error("No matching tasks selected");
+  }
+
+  const adapter = resolveAdapter(opts.agent, opts.customCmd);
+  const binPath = adapter.resolveBin(opts.binPath);
+  if (!binPath) {
+    throw new Error(`Executable for agent "${opts.agent}" not found on PATH`);
+  }
+
+  const pricesMap = loadPrices(opts.prices);
+  const footprint = measureFootprint(binPath);
+
+  for (const modelSpec of selectedModels) {
+    const eff = opts.effort || modelSpec.effort || cfg.defaults?.effort || "medium";
+    const slug = sanitizeBranchSlug(`${opts.agent}--${modelSpec.id}--${eff}`);
+    const modelOutDir =
+      selectedModels.length === 1
+        ? path.resolve(opts.outDir || path.join(REPO_ROOT, ".tmp", "runs", slug))
+        : path.resolve(path.join(opts.outDir || path.join(REPO_ROOT, ".tmp", "runs"), slug));
+
+    await runSingleModel({
+      opts,
+      cfg,
+      modelSpec,
+      outDir: modelOutDir,
+      manifest,
+      selectedTasks,
+      adapter,
+      binPath,
+      footprint,
+      pricesMap,
+    });
   }
 }
 
@@ -675,7 +810,7 @@ async function main() {
     console.log(`clust-benchmark CLI
 
 Commands:
-  run         --agent <name> --model <id> [--upstream <url> --api-key-env <ENV>] [--out-dir <dir>] [--branch <agent/...>] [--publish] [--push]
+  run         --agent <name> [--model <id> | --models <a,b>] [--effort medium] [--config benchmark.config.yaml] [--out-dir <dir>] [--publish] [--push]
   publish     --run-dir <dir> [--branch <agent/...>] [--push]
   leaderboard [--dir <dir>] [--out-md LEADERBOARD.md] [--out-yaml leaderboard.yaml]
   guard       --dir <dir> [--yaml <file>] [--verify-hashes] [--no-strict-layout]
@@ -689,7 +824,10 @@ Commands:
   else throw new Error(`Unknown command "${subcmd}"`);
 }
 
-main().catch((err) => {
-  console.error("[clust-benchmark] ERROR:", err.message || err);
-  process.exit(1);
-});
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.error("[clust-benchmark] ERROR:", err.message || err);
+    process.exit(1);
+  });
+}
