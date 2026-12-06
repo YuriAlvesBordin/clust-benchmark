@@ -293,11 +293,13 @@ function enrichTokens(rawTokens, modelId, pricesMap, reportedCostUsd) {
 function pickRepresentativeTrial(trials) {
   const completed = trials.filter((t) => t.status === "completed");
   const pool = completed.length > 0 ? completed : trials;
-  const medWall = computeStats(pool.map((t) => t.wall_s)).median ?? 0;
+  const trialWall = (t) => (typeof t.wallS === "number" ? t.wallS : t.wall_s);
+  const medWall = computeStats(pool.map(trialWall)).median ?? 0;
   let best = pool[0];
   let bestDist = Infinity;
   for (const t of pool) {
-    const dist = Math.abs(t.wall_s - medWall);
+    const w = trialWall(t);
+    const dist = Math.abs((typeof w === "number" ? w : 0) - medWall);
     if (dist < bestDist) {
       bestDist = dist;
       best = t;
@@ -795,12 +797,15 @@ async function runCohortForModel({
         null
       );
 
-      const byModelArr = Array.from(modelAgg.values()).map((m) => ({
+      const byModelValues = Array.from(modelAgg.values());
+      const byModelTotalTokens = byModelValues.reduce((s, m) => s + (m.total_tokens || 0), 0);
+      const shareDenom = byModelTotalTokens > 0 ? byModelTotalTokens : totalTokensObj.total_tokens;
+      const byModelArr = byModelValues.map((m) => ({
         ...m,
         api_wait_s: round(m.api_wait_s, 3),
         share_pct:
-          totalTokensObj.total_tokens > 0
-            ? round((m.total_tokens / totalTokensObj.total_tokens) * 100, 2)
+          shareDenom > 0
+            ? Math.min(100, round((m.total_tokens / shareDenom) * 100, 2))
             : 0,
       }));
 
