@@ -13,6 +13,16 @@ import jsonschema
 import yaml
 
 
+def normalize_dates(obj: Any) -> Any:
+    if isinstance(obj, (datetime.datetime, datetime.date)):
+        return obj.isoformat()
+    if isinstance(obj, list):
+        return [normalize_dates(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: normalize_dates(v) for k, v in obj.items()}
+    return obj
+
+
 def load_eval_json(path: Path, task_id: str) -> dict[str, Any]:
     if not path.is_file():
         return {
@@ -95,7 +105,7 @@ def main() -> int:
     parser.add_argument("--out-summary", required=True)
     args = parser.parse_args()
 
-    report = yaml.safe_load(Path(args.yaml).read_text(encoding="utf-8"))
+    report = normalize_dates(yaml.safe_load(Path(args.yaml).read_text(encoding="utf-8")))
     eval_dir = Path(args.eval_dir)
 
     eval_map = {

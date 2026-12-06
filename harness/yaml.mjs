@@ -20,6 +20,7 @@ function needsQuotes(str) {
   if (/^\s|\s$/.test(str)) return true;
   if (YAML_SPECIAL_WORDS.has(str.toLowerCase())) return true;
   if (/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(str)) return true;
+  if (/^\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}|$)/.test(str)) return true;
   if (/^0[xXoObB][0-9a-fA-F_]+$/.test(str)) return true;
   if (/^[-?:,\[\]{}#&*!|>'"%@`]/.test(str)) return true;
   if (/:\s|:\s*$|\s#/.test(str)) return true;
