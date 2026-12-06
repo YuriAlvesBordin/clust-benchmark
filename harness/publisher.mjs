@@ -312,6 +312,7 @@ export function publishRunBranch({ repoDir, runDir, branchName = null, push = fa
     ]);
 
     const sha = runGit(worktreeDir, ["rev-parse", "HEAD"]).stdout.trim();
+    runGit(absRepo, ["worktree", "remove", "--force", worktreeDir], true);
     runGit(absRepo, ["branch", "-f", resolvedBranch, sha]);
 
     if (push) {
