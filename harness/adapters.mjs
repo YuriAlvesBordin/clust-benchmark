@@ -1,0 +1,441 @@
+/**
+ * Pluggable agent adapters for running Clust and competing CLI coding agents.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+
+export function resolveExecutable(name) {
+  if (!name) return null;
+  if (fs.existsSync(name) && fs.statSync(name).isFile()) return path.resolve(name);
+  const cmd = process.platform === "win32" ? "where.exe" : "which";
+  const r = spawnSync(cmd, [name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  if (r.status === 0 && r.stdout) {
+    const first = r.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .find(Boolean);
+    if (first && fs.existsSync(first)) return first;
+  }
+  return null;
+}
+
+export function percentile(sorted, p) {
+  if (!sorted.length) return null;
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+export function measureFootprint(binPath, versionArgs = ["--version"]) {
+  if (!binPath || !fs.existsSync(binPath)) {
+    return {
+      binary_size_mb: null,
+      install_files: null,
+      startup_median_ms: null,
+      startup_p95_ms: null,
+      version: "unknown",
+    };
+  }
+  const sizeMb = Math.round((fs.statSync(binPath).size / (1024 * 1024)) * 100) / 100;
+  const times = [];
+  let version = "unknown";
+  for (let i = 0; i < 5; i++) {
+    const t0 = performance.now();
+    const r = spawnSync(binPath, versionArgs, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 15000,
+    });
+    const ms = Math.round((performance.now() - t0) * 10) / 10;
+    times.push(ms);
+    if (i === 0) {
+      const out = ((r.stdout || "") + "\n" + (r.stderr || "")).trim();
+      const firstLine = out.split(/\r?\n/).find((ln) => ln.trim().length > 0);
+      if (firstLine) version = firstLine.trim().slice(0, 120);
+    }
+  }
+  const sorted = [...times].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  return {
+    binary_size_mb: sizeMb,
+    install_files: 1,
+    startup_median_ms: median,
+    startup_p95_ms: percentile(sorted, 95),
+    version,
+  };
+}
+
+class BaseAdapter {
+  constructor(name, binaryHint) {
+    this.name = name;
+    this.binaryHint = binaryHint;
+  }
+
+  resolveBin(explicitBin) {
+    return resolveExecutable(explicitBin || this.binaryHint);
+  }
+
+  prepareAgent(_ctx) {
+    return { ...process.env };
+  }
+
+  buildInvocation({ binPath, prompt, ctx }) {
+    throw new Error(`buildInvocation not implemented for ${this.name}`);
+  }
+
+  parseOutput(stdout, _stderr) {
+    return {};
+  }
+}
+
+export class ClustAdapter extends BaseAdapter {
+  constructor() {
+    super("clust", "clust");
+  }
+
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    if (!ctx.proxyUrl) {
+      // Native provider / keyring mode (e.g. `nim:...` or logged-in Anthropic)
+      return env;
+    }
+
+    const binPath = this.resolveBin(ctx.binPath);
+    if (!binPath) throw new Error("clust binary not found");
+
+    const clustHome = path.join(ctx.runTmp, "clust_home");
+    fs.rmSync(clustHome, { recursive: true, force: true });
+    fs.mkdirSync(clustHome, { recursive: true });
+    env.CLUST_HOME = clustHome;
+
+    if (ctx.upstreamKind === "anthropic") {
+      env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+      spawnSync(binPath, ["config", "model.api_base", ctx.proxyUrl], { env, stdio: "pipe" });
+      spawnSync(binPath, ["config", "model.default", ctx.model], { env, stdio: "pipe" });
+    } else {
+      spawnSync(
+        binPath,
+        ["provider", "add", "bench", ctx.proxyUrl, "--key-env", ctx.apiKeyEnv, "--no-discover"],
+        { env, stdio: "pipe" }
+      );
+      const models = [ctx.model, ...(ctx.subagentModels || [])].filter(Boolean);
+      for (const m of [...new Set(models)]) {
+        spawnSync(binPath, ["model", "add", `bench:${m}`, "--free", "--tool-calls", "native"], {
+          env,
+          stdio: "pipe",
+        });
+      }
+      spawnSync(binPath, ["config", "model.default", `bench:${ctx.model}`], { env, stdio: "pipe" });
+    }
+
+    spawnSync(binPath, ["config", "routing.share", "false"], { env, stdio: "pipe" });
+    spawnSync(binPath, ["config", "routing.smart", "true"], { env, stdio: "pipe" });
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt, ctx }) {
+    const effectiveModel =
+      ctx.proxyUrl && ctx.upstreamKind !== "anthropic" ? `bench:${ctx.model}` : ctx.model;
+    return {
+      cmd: binPath,
+      args: ["-m", effectiveModel, "--output-format", "json", "--yes", "-p"],
+      stdin: prompt,
+    };
+  }
+
+  parseOutput(stdout) {
+    const lines = (stdout || "").split(/\r?\n/).reverse();
+    for (const raw of lines) {
+      const ln = raw.trim();
+      if (!ln.startsWith("{")) continue;
+      try {
+        const data = JSON.parse(ln);
+        const u = data.total_usage || data.usage || {};
+        const input = Number(u.input_tokens || 0);
+        const cacheRead = Number(u.cache_read_input_tokens || 0);
+        const cacheCreate = Number(u.cache_creation_input_tokens || 0);
+        const output = Number(u.output_tokens || 0);
+        const promptTokens = input + cacheRead + cacheCreate;
+        return {
+          model: data.model || null,
+          turns: typeof data.num_turns === "number" ? data.num_turns : null,
+          tool_calls_count: typeof data.tool_calls === "number" ? data.tool_calls : null,
+          cost_usd: typeof data.cost_usd === "number" ? data.cost_usd : null,
+          subagent_usage: data.subagent_usage || {},
+          tokens: {
+            prompt_tokens: promptTokens,
+            uncached_prompt_tokens: input + cacheCreate,
+            cached_tokens: cacheRead,
+            completion_tokens: output,
+            reasoning_tokens: 0,
+            total_tokens: promptTokens + output,
+          },
+        };
+      } catch {
+        // Continue scanning lines
+      }
+    }
+    return {};
+  }
+}
+
+export class ClaudeCodeAdapter extends BaseAdapter {
+  constructor() {
+    super("claude-code", "claude");
+  }
+
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    if (ctx.proxyUrl) env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+      env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
+    }
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt, ctx }) {
+    return {
+      cmd: binPath,
+      args: [
+        "-p",
+        "--model",
+        ctx.model,
+        "--output-format",
+        "json",
+        "--no-session-persistence",
+        "--permission-mode",
+        "bypassPermissions",
+        "--allowedTools",
+        "Bash,Read,Edit,Write,Glob,Grep",
+      ],
+      stdin: prompt,
+    };
+  }
+
+  parseOutput(stdout) {
+    const lines = (stdout || "").split(/\r?\n/).reverse();
+    for (const raw of lines) {
+      const ln = raw.trim();
+      if (!ln.startsWith("{")) continue;
+      try {
+        const data = JSON.parse(ln);
+        const u = data.usage || {};
+        const input = Number(u.input_tokens || 0);
+        const cacheRead = Number(u.cache_read_input_tokens || 0);
+        const cacheCreate = Number(u.cache_creation_input_tokens || 0);
+        const output = Number(u.output_tokens || 0);
+        const promptTokens = input + cacheRead + cacheCreate;
+        return {
+          turns: typeof data.num_turns === "number" ? data.num_turns : null,
+          cost_usd: typeof data.total_cost_usd === "number" ? data.total_cost_usd : null,
+          tokens: {
+            prompt_tokens: promptTokens,
+            uncached_prompt_tokens: input + cacheCreate,
+            cached_tokens: cacheRead,
+            completion_tokens: output,
+            reasoning_tokens: 0,
+            total_tokens: promptTokens + output,
+          },
+        };
+      } catch {
+        // Continue
+      }
+    }
+    return {};
+  }
+}
+
+export class CodexAdapter extends BaseAdapter {
+  constructor() {
+    super("codex", "codex");
+  }
+
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    if (ctx.proxyUrl) env.OPENAI_BASE_URL = ctx.proxyUrl;
+    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+      env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
+    }
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt, ctx }) {
+    return {
+      cmd: binPath,
+      args: ["exec", "--model", ctx.model, "--skip-git-repo-check", "--full-auto", prompt],
+      stdin: null,
+    };
+  }
+}
+
+export class OpenCodeAdapter extends BaseAdapter {
+  constructor() {
+    super("opencode", "opencode");
+  }
+
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    if (!ctx.proxyUrl) return env;
+    const cfgDir = path.join(ctx.runTmp, "opencode_cfg");
+    fs.mkdirSync(cfgDir, { recursive: true });
+    const cfgFile = path.join(cfgDir, "opencode.json");
+    const cfg = {
+      $schema: "https://opencode.ai/config.json",
+      provider: {
+        bench: {
+          npm: "@ai-sdk/openai-compatible",
+          name: "bench",
+          options: { baseURL: ctx.proxyUrl, apiKey: `{env:${ctx.apiKeyEnv}}` },
+          models: { [ctx.model]: { name: ctx.model } },
+        },
+      },
+    };
+    fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2), "utf8");
+    env.OPENCODE_CONFIG = cfgFile;
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt, ctx }) {
+    const modelArg = ctx.proxyUrl ? `bench/${ctx.model}` : ctx.model;
+    return { cmd: binPath, args: ["run", "-m", modelArg, prompt], stdin: null };
+  }
+}
+
+export class AiderAdapter extends BaseAdapter {
+  constructor() {
+    super("aider", "aider");
+  }
+
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    if (ctx.proxyUrl) env.OPENAI_API_BASE = ctx.proxyUrl;
+    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+      env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
+    }
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt, ctx }) {
+    return {
+      cmd: binPath,
+      args: [
+        "--model",
+        ctx.proxyUrl ? `openai/${ctx.model}` : ctx.model,
+        "--message",
+        prompt,
+        "--yes-always",
+        "--no-git",
+        "--no-check-update",
+        "--no-analytics",
+        "--no-show-model-warnings",
+      ],
+      stdin: null,
+    };
+  }
+}
+
+export class GooseAdapter extends BaseAdapter {
+  constructor() {
+    super("goose", "goose");
+  }
+
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    if (ctx.proxyUrl) {
+      env.GOOSE_PROVIDER = "openai";
+      env.OPENAI_HOST = ctx.proxyUrl;
+    }
+    env.GOOSE_MODEL = ctx.model;
+    env.GOOSE_DISABLE_KEYRING = "1";
+    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+      env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
+    }
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt }) {
+    return { cmd: binPath, args: ["run", "-t", prompt], stdin: null };
+  }
+}
+
+export class CustomAdapter extends BaseAdapter {
+  constructor(name, template) {
+    const tokens = splitShellTemplate(template);
+    if (tokens.length === 0) throw new Error(`Empty custom command template for ${name}`);
+    super(name, tokens[0]);
+    this.tokens = tokens;
+    this.template = template;
+  }
+
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    if (ctx.proxyUrl) {
+      env.OPENAI_BASE_URL = ctx.proxyUrl;
+      env.OPENAI_API_BASE = ctx.proxyUrl;
+      env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+    }
+    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
+      env.OPENAI_API_KEY = env.OPENAI_API_KEY || process.env[ctx.apiKeyEnv];
+      env.ANTHROPIC_API_KEY = env.ANTHROPIC_API_KEY || process.env[ctx.apiKeyEnv];
+    }
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt, ws, ctx }) {
+    const args = this.tokens.slice(1).map((tok) =>
+      tok
+        .replaceAll("{prompt}", prompt)
+        .replaceAll("{model}", ctx.model)
+        .replaceAll("{proxy_url}", ctx.proxyUrl || "")
+        .replaceAll("{workspace}", ws)
+    );
+    const usesPromptPlaceholder = this.tokens.some((t) => t.includes("{prompt}"));
+    return { cmd: binPath, args, stdin: usesPromptPlaceholder ? null : prompt };
+  }
+}
+
+function splitShellTemplate(input) {
+  const out = [];
+  let cur = "";
+  let quote = null;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        out.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.length > 0) out.push(cur);
+  return out;
+}
+
+export const BUILTIN_ADAPTERS = {
+  clust: () => new ClustAdapter(),
+  "claude-code": () => new ClaudeCodeAdapter(),
+  codex: () => new CodexAdapter(),
+  opencode: () => new OpenCodeAdapter(),
+  aider: () => new AiderAdapter(),
+  goose: () => new GooseAdapter(),
+};
+
+export function resolveAdapter(agentName, customTemplate = null) {
+  if (customTemplate) {
+    return new CustomAdapter(agentName, customTemplate);
+  }
+  const factory = BUILTIN_ADAPTERS[agentName];
+  if (!factory) {
+    throw new Error(
+      `Unknown agent "${agentName}". Built-ins: ${Object.keys(BUILTIN_ADAPTERS).join(", ")} (or pass --custom-cmd)`
+    );
+  }
+  return factory();
+}

@@ -1,0 +1,186 @@
+name: Evaluate Agent Submission
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: "Agent submission branch name (e.g. agent/clust--...)"
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Agent submission branch name to evaluate"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  security-and-schema:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout benchmark harness (main)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: harness
+
+      - name: Checkout agent submission
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          path: submission
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install YAML schema validator deps
+        run: python -m pip install --quiet pyyaml jsonschema
+
+      - name: Enforce security guard & SHA-256 artifact integrity
+        run: node harness/evaluators/security_guard.mjs --dir submission --yaml submission/benchmark.yaml --verify-hashes
+
+      - name: Validate benchmark.yaml against JSON Schema
+        run: python harness/evaluators/validate_yaml.py submission/benchmark.yaml harness/schemas/benchmark-report.schema.json
+
+  eval-ascii-tetris:
+    needs: security-and-schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: harness
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          path: submission
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: python -m pip install --quiet ruff
+
+      - name: Grade ASCII Tetris (Python)
+        run: python harness/evaluators/eval_tetris.py --project-dir submission/projects/ascii-tetris --out eval-tetris.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-tetris
+          path: eval-tetris.json
+
+  eval-conway-life:
+    needs: security-and-schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: harness
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          path: submission
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: python -m pip install --quiet ruff
+
+      - name: Grade Conway's Game of Life (Python)
+        run: python harness/evaluators/eval_conway.py --project-dir submission/projects/conway-life --out eval-conway.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-conway
+          path: eval-conway.json
+
+  eval-liquid-sim:
+    needs: security-and-schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: harness
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          path: submission
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright Chromium
+        working-directory: harness/evaluators
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Grade Liquid Simulator (HTML + CSS + JS)
+        run: node harness/evaluators/eval_liquid.mjs --project-dir submission/projects/liquid-sim --out eval-liquid.json --screenshots-dir screenshots/liquid-sim
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-liquid
+          path: |
+            eval-liquid.json
+            screenshots/
+
+  aggregate-report:
+    if: always() && needs.security-and-schema.result == 'success'
+    needs: [security-and-schema, eval-ascii-tetris, eval-conway-life, eval-liquid-sim]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: harness
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          path: submission
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML & jsonschema
+        run: python -m pip install --quiet pyyaml jsonschema
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: eval-artifacts
+          merge-multiple: true
+
+      - name: Merge CI evaluations into scored-benchmark.yaml
+        run: |
+          python harness/evaluators/finalize_ci_report.py \
+            --yaml submission/benchmark.yaml \
+            --schema harness/schemas/benchmark-report.schema.json \
+            --eval-dir eval-artifacts \
+            --out-yaml scored-benchmark.yaml \
+            --out-summary ci-summary.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scored-report
+          path: |
+            scored-benchmark.yaml
+            ci-summary.json

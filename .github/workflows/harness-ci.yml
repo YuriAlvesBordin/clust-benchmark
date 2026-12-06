@@ -1,0 +1,41 @@
+name: Harness & Evaluator CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test-harness-and-evaluators:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python evaluator dependencies
+        run: python -m pip install --upgrade pip pyyaml jsonschema ruff pytest
+
+      - name: Install Playwright & Chromium
+        working-directory: evaluators
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Run Node.js harness tests
+        run: node --test tests/*.test.mjs
+
+      - name: Run Python & Playwright evaluator tests
+        run: pytest -v tests/test_evaluators.py

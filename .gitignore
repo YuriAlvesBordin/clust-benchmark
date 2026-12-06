@@ -1,0 +1,27 @@
+# Dependencies & caches
+node_modules/
+evaluators/node_modules/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+
+# Local benchmark runs & scratch artifacts
+.tmp/
+runs/
+results-local/
+artifacts/
+
+# Secrets & local agent state
+.env
+.env.*
+.clust/
+.claude/
+.codex/
+admin.json
+license.json
+
+# OS noise
+.DS_Store
+Thumbs.db

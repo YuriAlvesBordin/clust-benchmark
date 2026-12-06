@@ -1,0 +1,39 @@
+{
+  "suite": "clust-benchmark",
+  "version": "1.0.0",
+  "tasks": [
+    {
+      "id": "ascii-tetris",
+      "title": "ASCII Tetris (Python)",
+      "language": "python",
+      "category": "terminal-game",
+      "promptFile": "tasks/ascii-tetris/prompt.md",
+      "outputSubdir": "ascii-tetris",
+      "requiredFiles": ["engine.py", "main.py"],
+      "timeoutSeconds": 600,
+      "evaluator": "evaluators/eval_tetris.py"
+    },
+    {
+      "id": "conway-life",
+      "title": "Conway's Game of Life (Python)",
+      "language": "python",
+      "category": "simulation",
+      "promptFile": "tasks/conway-life/prompt.md",
+      "outputSubdir": "conway-life",
+      "requiredFiles": ["engine.py", "main.py"],
+      "timeoutSeconds": 600,
+      "evaluator": "evaluators/eval_conway.py"
+    },
+    {
+      "id": "liquid-sim",
+      "title": "Interactive Liquid Simulator (HTML + CSS + JS)",
+      "language": "web",
+      "category": "interactive-frontend",
+      "promptFile": "tasks/liquid-sim/prompt.md",
+      "outputSubdir": "liquid-sim",
+      "requiredFiles": ["index.html", "styles.css"],
+      "timeoutSeconds": 600,
+      "evaluator": "evaluators/eval_liquid.mjs"
+    }
+  ]
+}

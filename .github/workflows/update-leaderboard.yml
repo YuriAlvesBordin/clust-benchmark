@@ -1,0 +1,38 @@
+name: Update Leaderboard
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Fetch all agent branches
+        run: git fetch origin "refs/heads/agent/*:refs/remotes/origin/agent/*"
+
+      - name: Regenerate LEADERBOARD.md & leaderboard.yaml
+        run: node harness/cli.mjs leaderboard
+
+      - name: Commit updated leaderboard if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain LEADERBOARD.md leaderboard.yaml)" ]; then
+            git add LEADERBOARD.md leaderboard.yaml
+            git commit -m "chore: update benchmark leaderboard"
+            git push
+          else
+            echo "Leaderboard unchanged."
+          fi
