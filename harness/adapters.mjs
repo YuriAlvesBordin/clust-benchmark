@@ -462,64 +462,6 @@ export class HermesAdapter extends BaseAdapter {
   }
 }
 
-export class ClineAdapter extends BaseAdapter {
-  constructor() {
-    super("cline", "cline");
-  }
-
-  prepareAgent(ctx) {
-    const env = { ...process.env };
-    const hasApiKey = Boolean(ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]);
-    if (ctx.proxyUrl && (hasApiKey || ctx.forceProxy)) {
-      env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
-    }
-    if (hasApiKey) {
-      env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
-    }
-    env.CLINE_API_PROVIDER = ctx.provider || "anthropic";
-    return env;
-  }
-
-  buildInvocation({ binPath, prompt, ws, ctx }) {
-    const args = ["-y", "--json", "-P", ctx.provider || "anthropic", "-m", ctx.model];
-    if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
-      args.push("--thinking", ctx.effort);
-    }
-    if (ws) args.push("-c", ws);
-    args.push(prompt);
-    return {
-      cmd: binPath,
-      args,
-      stdin: null,
-    };
-  }
-
-  parseOutput(stdout) {
-    const lines = (stdout || "").split(/\r?\n/).reverse();
-    for (const raw of lines) {
-      const ln = raw.trim();
-      if (!ln.startsWith("{")) continue;
-      try {
-        const data = JSON.parse(ln);
-        const u = data.usage || data.tokens;
-        if (!u) continue;
-        return {
-          cost_usd: typeof data.cost_usd === "number" ? data.cost_usd : null,
-          tokens: buildTokenBreakdown({
-            input: Number(u.input_tokens ?? u.prompt_tokens ?? 0),
-            cacheCreate: Number(u.cache_creation_input_tokens ?? 0),
-            cacheRead: Number(u.cache_read_input_tokens ?? u.cached_tokens ?? 0),
-            output: Number(u.output_tokens ?? u.completion_tokens ?? 0),
-          }),
-        };
-      } catch {
-        // Continue
-      }
-    }
-    return {};
-  }
-}
-
 /**
  * Google Antigravity CLI (`agy`). Headless mode: `agy -p "<prompt>"`.
  * AGY uses Sonnet only (no Haiku subagent model), mapping `claude-sonnet-5-5`
@@ -589,38 +531,6 @@ export class AntigravityAdapter extends BaseAdapter {
   }
 }
 
-export class CodexAdapter extends BaseAdapter {
-  constructor() {
-    super("codex", "codex");
-  }
-
-  prepareAgent(ctx) {
-    const env = { ...process.env };
-    if (ctx.proxyUrl) {
-      env.OPENAI_BASE_URL = ctx.proxyUrl;
-      env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
-    }
-    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
-      env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
-      env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
-    }
-    return env;
-  }
-
-  buildInvocation({ binPath, prompt, ctx }) {
-    const args = ["exec", "--model", ctx.model, "--skip-git-repo-check", "--full-auto", "--json"];
-    if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
-      args.push("-c", `model_reasoning_effort="${ctx.effort}"`);
-    }
-    args.push("-");
-    return {
-      cmd: binPath,
-      args,
-      stdin: prompt,
-    };
-  }
-}
-
 export class OpenCodeAdapter extends BaseAdapter {
   constructor() {
     super("opencode", "opencode");
@@ -662,64 +572,6 @@ export class OpenCodeAdapter extends BaseAdapter {
     }
     args.push(prompt);
     return { cmd: binPath, args, stdin: null };
-  }
-}
-
-export class AiderAdapter extends BaseAdapter {
-  constructor() {
-    super("aider", "aider");
-  }
-
-  prepareAgent(ctx) {
-    const env = { ...process.env };
-    const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
-    if (isAnthropic) {
-      if (ctx.proxyUrl) env.ANTHROPIC_API_BASE = ctx.proxyUrl;
-      if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
-        env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
-      }
-    } else {
-      if (ctx.proxyUrl) env.OPENAI_API_BASE = ctx.proxyUrl;
-      if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
-        env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
-      }
-    }
-    return env;
-  }
-
-  buildInvocation({ binPath, prompt, ctx }) {
-    const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
-    const modelPrefix = isAnthropic ? "anthropic" : "openai";
-    const args = [
-      "--model",
-      ctx.model.includes("/") ? ctx.model : `${modelPrefix}/${ctx.model}`,
-      "--yes-always",
-      "--no-git",
-      "--no-check-update",
-      "--no-analytics",
-      "--no-show-model-warnings",
-    ];
-    if (ctx.subagentModel) {
-      args.push(
-        "--weak-model",
-        ctx.subagentModel.includes("/") ? ctx.subagentModel : `${modelPrefix}/${ctx.subagentModel}`
-      );
-    }
-    if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
-      args.push("--reasoning-effort", ctx.effort);
-    }
-    if (ctx.runTmp && fs.existsSync(ctx.runTmp)) {
-      const msgFile = path.join(ctx.runTmp, "aider_prompt.md");
-      fs.writeFileSync(msgFile, prompt, "utf8");
-      args.push("--message-file", msgFile);
-    } else {
-      args.push("--message", prompt);
-    }
-    return {
-      cmd: binPath,
-      args,
-      stdin: null,
-    };
   }
 }
 
@@ -820,13 +672,10 @@ function splitShellTemplate(input) {
 export const BUILTIN_ADAPTERS = {
   clust: () => new ClustAdapter(),
   "claude-code": () => new ClaudeCodeAdapter(),
-  cline: () => new ClineAdapter(),
   antigravity: () => new AntigravityAdapter(),
   agy: () => new AntigravityAdapter(),
   hermes: () => new HermesAdapter(),
-  codex: () => new CodexAdapter(),
   opencode: () => new OpenCodeAdapter(),
-  aider: () => new AiderAdapter(),
   goose: () => new GooseAdapter(),
 };
 

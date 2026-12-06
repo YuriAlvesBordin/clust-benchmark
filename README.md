@@ -2,9 +2,9 @@
 
 Public, reproducible comparative benchmark suite and automated GitHub Actions CI grading pipeline for evaluating **Clust** alongside competing AI coding agents on a standardized **single-provider Anthropic orchestrated baseline**.
 
-## Supported Agents (9 Built-in Adapters + Custom)
+## Supported Agents (6 Built-in Adapters + Custom)
 
-`clust`, `claude-code`, `cline`, `antigravity` (`agy`), `hermes`, `codex`, `opencode`, `aider`, `goose`, plus `--custom-cmd` for any external CLI agent.
+`clust`, `claude-code`, `antigravity` (`agy`), `hermes`, `opencode`, `goose`, plus `--custom-cmd` for any external CLI agent.
 
 ## Default Benchmark Standard & Statistical Rigor (`benchmark.config.yaml`)
 
@@ -26,7 +26,7 @@ By default, every agent runs on a single provider (**Anthropic**) with **Claude 
 ## Repository Architecture & Branch Isolation
 
 - **`main` branch** — Harness (`harness/`), task specifications (`tasks/`), config (`benchmark.config.yaml`), JSON Schema (`schemas/`), CI evaluators & security guards (`evaluators/`), workflows (`.github/workflows/`), tests (`tests/`), and public leaderboard (`LEADERBOARD.md`, `leaderboard.yaml`).
-- **Dedicated agent branches (`<agent-name>`, e.g. `clust`, `claude-code`, `cline`, `antigravity`, `hermes`)** — One orphan branch per agent containing ONLY:
+- **Dedicated agent branches (`<agent-name>`, e.g. `clust`, `claude-code`, `antigravity`, `hermes`, `opencode`, `goose`)** — One orphan branch per agent containing ONLY:
   - `.github/workflows/evaluate.yml` — Minimal CI trigger calling `reusable-evaluate.yml@main`
   - `benchmark.yaml` — Full multi-trial telemetry, orchestrator/subagent split, dispersion stats, cost, and CI quality checks
   - `REPORT.md` — Human-readable scorecard
@@ -54,7 +54,7 @@ See [`LEADERBOARD.md`](LEADERBOARD.md) for live CI-verified results and Clust-re
 
 ```bash
 node harness/cli.mjs run \
-  --agents clust,claude-code,cline,antigravity,hermes \
+  --agents clust,claude-code,antigravity,hermes,opencode,goose \
   --repeats 3 \
   --interleaved \
   --publish \

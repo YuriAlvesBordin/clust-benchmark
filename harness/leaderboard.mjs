@@ -219,7 +219,7 @@ export function generateLeaderboard({
   );
   md.push("");
   md.push(
-    `- **Branch Convention**: Each agent has its own dedicated orphan branch (\`clust\`, \`claude-code\`, \`cline\`, \`antigravity\`, \`hermes\`, etc.) storing only \`benchmark.yaml\`, \`REPORT.md\`, and \`projects/*\`.`
+    `- **Branch Convention**: Each agent has its own dedicated orphan branch (\`clust\`, \`claude-code\`, \`antigravity\`, \`hermes\`, \`opencode\`, \`goose\`) storing only \`benchmark.yaml\`, \`REPORT.md\`, and \`projects/*\`.`
   );
   md.push(
     `- **Statistical rigor**: Each task reports the **median** across \`N\` repeated trials (default \`N=3\`) with IQR dispersion; multi-agent cohorts run **interleaved** round-robin.`

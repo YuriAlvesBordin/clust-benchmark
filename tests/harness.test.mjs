@@ -55,7 +55,7 @@ test("benchmark.config.yaml defaults to Anthropic Sonnet orchestrating Haiku at 
 });
 
 test("all built-in adapters resolve and build valid invocations", () => {
-  const expected = ["clust", "claude-code", "cline", "antigravity", "agy", "hermes", "codex", "opencode", "aider", "goose"];
+  const expected = ["clust", "claude-code", "antigravity", "agy", "hermes", "opencode", "goose"];
   for (const name of expected) {
     assert.ok(BUILTIN_ADAPTERS[name], `Missing adapter ${name}`);
     const adapter = resolveAdapter(name);
@@ -84,27 +84,29 @@ test("all built-in adapters resolve and build valid invocations", () => {
   assert.equal(agyInv.args[agyInv.args.indexOf("--model") + 1], "claude-sonnet-5-5-medium");
   assert.equal(agyInv.args[agyInv.args.indexOf("--effort") + 1], "medium");
 
-  const clineInv = resolveAdapter("cline").buildInvocation({
-    binPath: "cline.cmd",
+  const opencodeInv = resolveAdapter("opencode").buildInvocation({
+    binPath: "opencode.cmd",
     prompt: "Build tetris",
     ws: "/tmp/ws",
     ctx: { model: "claude-sonnet-5-5", effort: "medium", provider: "anthropic" },
   });
-  assert.ok(clineInv.args.includes("--json"));
-  assert.equal(clineInv.args[clineInv.args.indexOf("--thinking") + 1], "medium");
+  assert.ok(opencodeInv.args.includes("--auto"));
+  assert.equal(opencodeInv.args[opencodeInv.args.indexOf("--format") + 1], "json");
+  assert.equal(opencodeInv.args[opencodeInv.args.indexOf("--variant") + 1], "medium");
 
-  const codexInv = resolveAdapter("codex").buildInvocation({
-    binPath: "codex.cmd",
+  const gooseInv = resolveAdapter("goose").buildInvocation({
+    binPath: "goose.exe",
     prompt: "Build tetris",
     ctx: { model: "claude-sonnet-5-5", effort: "medium" },
   });
-  assert.equal(codexInv.stdin, "Build tetris");
-  assert.equal(codexInv.args[codexInv.args.length - 1], "-");
+  assert.equal(gooseInv.stdin, "Build tetris");
+  assert.ok(gooseInv.args.includes("-i"));
+  assert.ok(gooseInv.args.includes("-"));
 
   const tmpPick = fs.mkdtempSync(path.join(os.tmpdir(), "bench-pick-"));
   try {
-    const shim = path.join(tmpPick, "cline");
-    const cmd = path.join(tmpPick, "cline.cmd");
+    const shim = path.join(tmpPick, "opencode");
+    const cmd = path.join(tmpPick, "opencode.cmd");
     fs.writeFileSync(shim, "#!/bin/sh\n");
     fs.writeFileSync(cmd, "@echo off\n");
     assert.equal(pickWindowsExecutable([shim, cmd]), cmd);
