@@ -7,17 +7,40 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
+export function isWindowsScript(binPath) {
+  return process.platform === "win32" && /\.(cmd|bat)$/i.test(String(binPath || ""));
+}
+
+export function pickWindowsExecutable(candidates) {
+  const rank = (p) => {
+    const ext = path.extname(p).toLowerCase();
+    if (ext === ".exe") return 0;
+    if (ext === ".cmd") return 1;
+    if (ext === ".bat") return 2;
+    if (ext === ".com") return 3;
+    return 4;
+  };
+  const existing = candidates.filter((p) => p && fs.existsSync(p));
+  if (existing.length === 0) return null;
+  existing.sort((a, b) => rank(a) - rank(b));
+  return existing[0];
+}
+
 export function resolveExecutable(name) {
   if (!name) return null;
   if (fs.existsSync(name) && fs.statSync(name).isFile()) return path.resolve(name);
   const cmd = process.platform === "win32" ? "where.exe" : "which";
   const r = spawnSync(cmd, [name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   if (r.status === 0 && r.stdout) {
-    const first = r.stdout
+    const matches = r.stdout
       .split(/\r?\n/)
       .map((s) => s.trim())
-      .find(Boolean);
-    if (first && fs.existsSync(first)) return first;
+      .filter(Boolean);
+    if (process.platform === "win32") {
+      return pickWindowsExecutable(matches);
+    }
+    const first = matches.find((p) => fs.existsSync(p));
+    if (first) return first;
   }
   return null;
 }
@@ -47,6 +70,7 @@ export function measureFootprint(binPath, versionArgs = ["--version"]) {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 15000,
+      shell: isWindowsScript(binPath),
     });
     const ms = Math.round((performance.now() - t0) * 10) / 10;
     times.push(ms);
@@ -86,6 +110,7 @@ class BaseAdapter {
   constructor(name, binaryHint) {
     this.name = name;
     this.binaryHint = binaryHint;
+    this.supportsOrchestrator = true;
   }
 
   resolveBin(explicitBin) {
@@ -455,10 +480,16 @@ export class ClineAdapter extends BaseAdapter {
     return env;
   }
 
-  buildInvocation({ binPath, prompt, ctx }) {
+  buildInvocation({ binPath, prompt, ws, ctx }) {
+    const args = ["-y", "--json", "-P", ctx.provider || "anthropic", "-m", ctx.model];
+    if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
+      args.push("--thinking", ctx.effort);
+    }
+    if (ws) args.push("-c", ws);
+    args.push(prompt);
     return {
       cmd: binPath,
-      args: ["-y", "--output-format", "json", "-m", ctx.model, prompt],
+      args,
       stdin: null,
     };
   }
@@ -491,15 +522,14 @@ export class ClineAdapter extends BaseAdapter {
 
 /**
  * Google Antigravity CLI (`agy`). Headless mode: `agy -p "<prompt>"`.
- * NOTE: flag names come from third-party docs and were NOT verified against an
- * installed binary (check `agy --help`). Permission flags can be overridden via
- * AGY_BENCH_PERMISSION_FLAGS (space-separated).
- * Telemetry: Antigravity uses cached Google-account credentials, so its traffic does
- * NOT go through the local proxy. Tokens are only reported if the CLI prints usage.
+ * AGY uses Sonnet only (no Haiku subagent model), mapping `claude-sonnet-5-5`
+ * + effort `medium` -> `claude-sonnet-5-5-medium` as listed by `agy models`.
+ * Permission flags can be overridden via AGY_BENCH_PERMISSION_FLAGS.
  */
 export class AntigravityAdapter extends BaseAdapter {
   constructor() {
     super("antigravity", "agy");
+    this.supportsOrchestrator = false;
   }
 
   prepareAgent(_ctx) {
@@ -510,9 +540,22 @@ export class AntigravityAdapter extends BaseAdapter {
     const permissionFlags = (process.env.AGY_BENCH_PERMISSION_FLAGS || "--dangerously-skip-permissions")
       .split(/\s+/)
       .filter(Boolean);
+    const effort = ctx.effort && ctx.effort !== "off" && ctx.effort !== "default" ? ctx.effort : null;
+    let modelId = ctx.model;
+    if (
+      modelId &&
+      effort &&
+      ["low", "medium", "high"].includes(effort) &&
+      !/-(low|medium|high|xhigh)$/i.test(modelId)
+    ) {
+      modelId = `${modelId}-${effort}`;
+    }
+    const args = ["-p", prompt, "--model", modelId, "--output-format", "json"];
+    if (effort) args.push("--effort", effort);
+    args.push(...permissionFlags);
     return {
       cmd: binPath,
-      args: ["-p", prompt, "--model", ctx.model, "--output-format", "json", ...permissionFlags],
+      args,
       stdin: null,
     };
   }
@@ -565,10 +608,15 @@ export class CodexAdapter extends BaseAdapter {
   }
 
   buildInvocation({ binPath, prompt, ctx }) {
+    const args = ["exec", "--model", ctx.model, "--skip-git-repo-check", "--full-auto", "--json"];
+    if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
+      args.push("-c", `model_reasoning_effort="${ctx.effort}"`);
+    }
+    args.push("-");
     return {
       cmd: binPath,
-      args: ["exec", "--model", ctx.model, "--skip-git-repo-check", "--full-auto", prompt],
-      stdin: null,
+      args,
+      stdin: prompt,
     };
   }
 }
@@ -608,7 +656,12 @@ export class OpenCodeAdapter extends BaseAdapter {
   buildInvocation({ binPath, prompt, ctx }) {
     const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
     const modelArg = ctx.proxyUrl || ctx.upstreamUrl || isAnthropic ? `bench/${ctx.model}` : ctx.model;
-    return { cmd: binPath, args: ["run", "-m", modelArg, prompt], stdin: null };
+    const args = ["run", "-m", modelArg, "--format", "json", "--auto"];
+    if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
+      args.push("--variant", ctx.effort);
+    }
+    args.push(prompt);
+    return { cmd: binPath, args, stdin: null };
   }
 }
 
@@ -637,19 +690,34 @@ export class AiderAdapter extends BaseAdapter {
   buildInvocation({ binPath, prompt, ctx }) {
     const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
     const modelPrefix = isAnthropic ? "anthropic" : "openai";
+    const args = [
+      "--model",
+      ctx.model.includes("/") ? ctx.model : `${modelPrefix}/${ctx.model}`,
+      "--yes-always",
+      "--no-git",
+      "--no-check-update",
+      "--no-analytics",
+      "--no-show-model-warnings",
+    ];
+    if (ctx.subagentModel) {
+      args.push(
+        "--weak-model",
+        ctx.subagentModel.includes("/") ? ctx.subagentModel : `${modelPrefix}/${ctx.subagentModel}`
+      );
+    }
+    if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
+      args.push("--reasoning-effort", ctx.effort);
+    }
+    if (ctx.runTmp && fs.existsSync(ctx.runTmp)) {
+      const msgFile = path.join(ctx.runTmp, "aider_prompt.md");
+      fs.writeFileSync(msgFile, prompt, "utf8");
+      args.push("--message-file", msgFile);
+    } else {
+      args.push("--message", prompt);
+    }
     return {
       cmd: binPath,
-      args: [
-        "--model",
-        ctx.model.includes("/") ? ctx.model : `${modelPrefix}/${ctx.model}`,
-        "--message",
-        prompt,
-        "--yes-always",
-        "--no-git",
-        "--no-check-update",
-        "--no-analytics",
-        "--no-show-model-warnings",
-      ],
+      args,
       stdin: null,
     };
   }
@@ -682,7 +750,7 @@ export class GooseAdapter extends BaseAdapter {
   }
 
   buildInvocation({ binPath, prompt }) {
-    return { cmd: binPath, args: ["run", "-t", prompt], stdin: null };
+    return { cmd: binPath, args: ["run", "-i", "-", "--no-session", "--stats"], stdin: prompt };
   }
 }
 

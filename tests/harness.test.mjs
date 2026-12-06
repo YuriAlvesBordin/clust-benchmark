@@ -10,7 +10,7 @@ import { parseYaml, stringifyYaml } from "../harness/yaml.mjs";
 import { TelemetryProxy, classifyToolResult } from "../harness/proxy.mjs";
 import { collectWorkspaceArtifacts } from "../harness/collector.mjs";
 import { auditSubmission } from "../evaluators/security_guard.mjs";
-import { BUILTIN_ADAPTERS, ClaudeCodeAdapter, resolveAdapter } from "../harness/adapters.mjs";
+import { BUILTIN_ADAPTERS, ClaudeCodeAdapter, pickWindowsExecutable, resolveAdapter } from "../harness/adapters.mjs";
 import { computeStats, estimateCostUsd, loadBenchmarkConfig } from "../harness/cli.mjs";
 import { generateLeaderboard } from "../harness/leaderboard.mjs";
 
@@ -72,6 +72,44 @@ test("all built-in adapters resolve and build valid invocations", () => {
     });
     assert.ok(inv.cmd);
     assert.ok(Array.isArray(inv.args));
+  }
+
+  const agy = resolveAdapter("agy");
+  assert.equal(agy.supportsOrchestrator, false);
+  const agyInv = agy.buildInvocation({
+    binPath: "agy",
+    prompt: "Build tetris",
+    ctx: { model: "claude-sonnet-5-5", effort: "medium" },
+  });
+  assert.equal(agyInv.args[agyInv.args.indexOf("--model") + 1], "claude-sonnet-5-5-medium");
+  assert.equal(agyInv.args[agyInv.args.indexOf("--effort") + 1], "medium");
+
+  const clineInv = resolveAdapter("cline").buildInvocation({
+    binPath: "cline.cmd",
+    prompt: "Build tetris",
+    ws: "/tmp/ws",
+    ctx: { model: "claude-sonnet-5-5", effort: "medium", provider: "anthropic" },
+  });
+  assert.ok(clineInv.args.includes("--json"));
+  assert.equal(clineInv.args[clineInv.args.indexOf("--thinking") + 1], "medium");
+
+  const codexInv = resolveAdapter("codex").buildInvocation({
+    binPath: "codex.cmd",
+    prompt: "Build tetris",
+    ctx: { model: "claude-sonnet-5-5", effort: "medium" },
+  });
+  assert.equal(codexInv.stdin, "Build tetris");
+  assert.equal(codexInv.args[codexInv.args.length - 1], "-");
+
+  const tmpPick = fs.mkdtempSync(path.join(os.tmpdir(), "bench-pick-"));
+  try {
+    const shim = path.join(tmpPick, "cline");
+    const cmd = path.join(tmpPick, "cline.cmd");
+    fs.writeFileSync(shim, "#!/bin/sh\n");
+    fs.writeFileSync(cmd, "@echo off\n");
+    assert.equal(pickWindowsExecutable([shim, cmd]), cmd);
+  } finally {
+    fs.rmSync(tmpPick, { recursive: true, force: true });
   }
 });
 

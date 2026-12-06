@@ -14,7 +14,7 @@ By default, every agent runs on a single provider (**Anthropic**) with **Claude 
 |---|---|---|
 | Provider | `anthropic` (`https://api.anthropic.com`, single-provider enforced) | `benchmark.config.yaml` or `--provider` + `--allow-non-default-provider` |
 | Orchestrator Model | `claude-sonnet-5-5` (`effort: medium`) | `benchmark.config.yaml` or `--model` / `--effort` |
-| Subagent Model | `claude-haiku-5-5` (`effort: medium`) | `benchmark.config.yaml` or `--subagent-model` / `--subagent-effort` / `--no-orchestrator` |
+| Subagent Model | `claude-haiku-5-5` (`effort: medium`, except `antigravity` which runs Sonnet-only) | `benchmark.config.yaml` or `--subagent-model` / `--subagent-effort` / `--no-orchestrator` |
 | Effort Enforcement | `medium` via CLI flags + Anthropic `output_config.effort` in proxy | `--enforce-effort` / `--no-enforce-effort` |
 | Repeated Trials | `3` trials per task (`median`, `mean`, `stddev`, `iqr`, `p25`, `p75`, `min`, `max`) | `--repeats <N>` |
 | Execution Schedule | `interleaved` round-robin across agents per `(trial, task)` to cancel API/network drift | `--interleaved` / `--no-interleaved` |

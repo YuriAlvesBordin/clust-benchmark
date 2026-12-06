@@ -167,14 +167,20 @@ export function generateLeaderboard({
     };
   });
 
-  const baselines = new Map();
+  const baselinesExact = new Map();
+  const baselinesModelEffort = new Map();
   for (const r of rows) {
     if (r.agent === baseline) {
-      baselines.set(`${r.model}::${r.subagent_model || ""}::${r.effort}`, r);
+      baselinesExact.set(`${r.model}::${r.subagent_model || ""}::${r.effort}`, r);
+      if (!baselinesModelEffort.has(`${r.model}::${r.effort}`)) {
+        baselinesModelEffort.set(`${r.model}::${r.effort}`, r);
+      }
     }
   }
   for (const r of rows) {
-    const base = baselines.get(`${r.model}::${r.subagent_model || ""}::${r.effort}`);
+    const base =
+      baselinesExact.get(`${r.model}::${r.subagent_model || ""}::${r.effort}`) ||
+      baselinesModelEffort.get(`${r.model}::${r.effort}`);
     if (!base) continue;
     if (r.agent === baseline) {
       r.time_vs_baseline_pct = 0;

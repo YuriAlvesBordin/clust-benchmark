@@ -14,7 +14,7 @@ import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { measureFootprint, percentile, resolveAdapter } from "./adapters.mjs";
+import { isWindowsScript, measureFootprint, percentile, resolveAdapter } from "./adapters.mjs";
 import { collectWorkspaceArtifacts } from "./collector.mjs";
 import { generateLeaderboard } from "./leaderboard.mjs";
 import { TelemetryProxy } from "./proxy.mjs";
@@ -147,6 +147,7 @@ function runAgentProcess({ cmd, args, cwd, env, stdinText, timeoutMs }) {
       env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      shell: isWindowsScript(cmd),
     });
 
     const outChunks = [];
@@ -371,6 +372,10 @@ async function runCohortForModel({
     const agentTmp = path.join(runTmp, `agent_${spec.name}`);
     fs.mkdirSync(agentTmp, { recursive: true });
 
+    const agentOrchEnabled = orchestratorEnabled && spec.adapter.supportsOrchestrator !== false;
+    const agentSubModel = agentOrchEnabled ? subagentModel : null;
+    const agentSubEffort = agentOrchEnabled ? subagentEffort : null;
+
     const ctx = {
       agentName: spec.name,
       binPath: spec.binPath,
@@ -381,11 +386,11 @@ async function runCohortForModel({
       tier: modelSpec.tier || null,
       effort: effectiveEffort,
       enforceEffort: enforceEffortInProxy,
-      orchestratorEnabled,
-      subagentModel,
-      subagentEffort,
+      orchestratorEnabled: agentOrchEnabled,
+      subagentModel: agentSubModel,
+      subagentEffort: agentSubEffort,
       forceProxy: opts.forceProxy,
-      subagentModels: subagentModel ? [subagentModel, ...opts.subagentModels.filter((m) => m !== subagentModel)] : opts.subagentModels,
+      subagentModels: agentSubModel ? [agentSubModel, ...opts.subagentModels.filter((m) => m !== agentSubModel)] : opts.subagentModels,
       proxyUrl,
       apiKeyEnv,
       runTmp: agentTmp,
@@ -400,6 +405,9 @@ async function runCohortForModel({
       proxyUrl,
       ctx,
       baseEnv,
+      orchestratorEnabled: agentOrchEnabled,
+      subagentModel: agentSubModel,
+      subagentEffort: agentSubEffort,
       startedAt: new Date().toISOString(),
       t0: performance.now(),
       trialsByTask: new Map(selectedTasks.map((t) => [t.id, []])),
@@ -456,7 +464,7 @@ async function runCohortForModel({
       const timeoutMs =
         (opts.timeout || taskDef.timeoutSeconds || cfg.defaults?.timeout_seconds || 600) * 1000;
 
-      const orchLabel = subagentModel ? `${modelSpec.id}->${subagentModel}` : modelSpec.id;
+      const orchLabel = st.subagentModel ? `${modelSpec.id}->${st.subagentModel}` : modelSpec.id;
       console.log(
         `[bench] [${interleaved && agentSpecs.length > 1 ? "interleaved" : "seq"}] ${st.spec.name} | ${orchLabel}@${effectiveEffort} | task=${taskDef.id} | trial ${trial}/${repeats}...`
       );
@@ -854,10 +862,10 @@ async function runCohortForModel({
             tier: modelSpec.tier || "sonnet",
             effort: effectiveEffort,
             effort_enforced_by_proxy: Boolean(st.proxy && enforceEffortInProxy && effectiveEffort !== "off"),
-            orchestrator_enabled: orchestratorEnabled,
-            subagent_model: subagentModel,
-            subagent_effort: subagentEffort,
-            subagent_models: subagentModel ? [subagentModel, ...opts.subagentModels.filter((m) => m !== subagentModel)] : opts.subagentModels,
+            orchestrator_enabled: st.orchestratorEnabled,
+            subagent_model: st.subagentModel,
+            subagent_effort: st.subagentEffort,
+            subagent_models: st.subagentModel ? [st.subagentModel, ...opts.subagentModels.filter((m) => m !== st.subagentModel)] : opts.subagentModels,
             provider: providerName,
           },
           footprint: {
