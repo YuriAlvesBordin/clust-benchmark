@@ -4,7 +4,7 @@ Public, reproducible comparative benchmark suite and automated GitHub Actions CI
 
 ## Supported Agents (9 Built-in Adapters + Custom)
 
-`clust`, `claude-code`, `cline`, `gemini-cli` (`gemini`), `hermes`, `codex`, `opencode`, `aider`, `goose`, plus `--custom-cmd` for any external CLI agent.
+`clust`, `claude-code`, `cline`, `antigravity` (`agy`), `hermes`, `codex`, `opencode`, `aider`, `goose`, plus `--custom-cmd` for any external CLI agent.
 
 ## Default Benchmark Standard & Statistical Rigor (`benchmark.config.yaml`)
 
@@ -53,7 +53,7 @@ See [`LEADERBOARD.md`](LEADERBOARD.md) for live CI-verified results and Clust-re
 
 ```bash
 node harness/cli.mjs run \
-  --agents clust,claude-code,cline,gemini-cli,hermes \
+  --agents clust,claude-code,cline,antigravity,hermes \
   --repeats 3 \
   --interleaved \
   --publish \

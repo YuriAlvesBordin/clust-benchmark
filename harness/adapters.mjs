@@ -415,27 +415,30 @@ export class ClineAdapter extends BaseAdapter {
   }
 }
 
-export class GeminiCliAdapter extends BaseAdapter {
+/**
+ * Google Antigravity CLI (`agy`). Headless mode: `agy -p "<prompt>"`.
+ * NOTE: flag names come from third-party docs and were NOT verified against an
+ * installed binary (check `agy --help`). Permission flags can be overridden via
+ * AGY_BENCH_PERMISSION_FLAGS (space-separated).
+ * Telemetry: Antigravity uses cached Google-account credentials, so its traffic does
+ * NOT go through the local proxy. Tokens are only reported if the CLI prints usage.
+ */
+export class AntigravityAdapter extends BaseAdapter {
   constructor() {
-    super("gemini-cli", "gemini");
+    super("antigravity", "agy");
   }
 
-  prepareAgent(ctx) {
-    const env = { ...process.env };
-    if (process.env.GEMINI_API_KEY) env.GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-    if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
-      env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
-    }
-    if (ctx.proxyUrl && ctx.forceProxy) {
-      env.GEMINI_API_BASE_URL = ctx.proxyUrl;
-    }
-    return env;
+  prepareAgent(_ctx) {
+    return { ...process.env };
   }
 
   buildInvocation({ binPath, prompt, ctx }) {
+    const permissionFlags = (process.env.AGY_BENCH_PERMISSION_FLAGS || "--dangerously-skip-permissions")
+      .split(/\s+/)
+      .filter(Boolean);
     return {
       cmd: binPath,
-      args: ["-p", prompt, "--model", ctx.model, "--yolo", "--output-format", "json"],
+      args: ["-p", prompt, "--model", ctx.model, "--output-format", "json", ...permissionFlags],
       stdin: null,
     };
   }
@@ -447,30 +450,18 @@ export class GeminiCliAdapter extends BaseAdapter {
       if (!ln.startsWith("{")) continue;
       try {
         const data = JSON.parse(ln);
-        const models = data.stats?.models || {};
-        let input = 0;
-        let cached = 0;
-        let output = 0;
-        let thoughts = 0;
-        for (const m of Object.values(models)) {
-          const tok = m?.tokens || {};
-          input += Number(tok.prompt ?? tok.input ?? 0);
-          cached += Number(tok.cached ?? 0);
-          output += Number(tok.candidates ?? tok.output ?? 0);
-          thoughts += Number(tok.thoughts ?? 0);
-        }
-        if (input + cached + output === 0 && data.usage) {
-          input = Number(data.usage.input_tokens ?? data.usage.prompt_tokens ?? 0);
-          cached = Number(data.usage.cached_tokens ?? 0);
-          output = Number(data.usage.output_tokens ?? data.usage.completion_tokens ?? 0);
-        }
-        if (input + cached + output === 0) continue;
+        const u = data.usage || data.tokens || data.stats?.tokens;
+        if (!u) continue;
+        const input = Number(u.input_tokens ?? u.prompt_tokens ?? u.input ?? 0);
+        const cacheRead = Number(u.cache_read_input_tokens ?? u.cached_tokens ?? u.cached ?? 0);
+        const output = Number(u.output_tokens ?? u.completion_tokens ?? u.output ?? 0);
+        if (input + cacheRead + output === 0) continue;
         return {
           tokens: buildTokenBreakdown({
-            input: Math.max(0, input - cached),
-            cacheRead: cached,
+            input,
+            cacheCreate: Number(u.cache_creation_input_tokens ?? 0),
+            cacheRead,
             output,
-            thinking: thoughts,
           }),
         };
       } catch {
@@ -684,8 +675,8 @@ export const BUILTIN_ADAPTERS = {
   clust: () => new ClustAdapter(),
   "claude-code": () => new ClaudeCodeAdapter(),
   cline: () => new ClineAdapter(),
-  "gemini-cli": () => new GeminiCliAdapter(),
-  gemini: () => new GeminiCliAdapter(),
+  antigravity: () => new AntigravityAdapter(),
+  agy: () => new AntigravityAdapter(),
   hermes: () => new HermesAdapter(),
   codex: () => new CodexAdapter(),
   opencode: () => new OpenCodeAdapter(),

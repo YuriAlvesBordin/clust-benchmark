@@ -55,7 +55,7 @@ test("benchmark.config.yaml defaults to single-provider Anthropic Sonnet + Haiku
 });
 
 test("all 9 built-in adapters resolve and build valid invocations", () => {
-  const expected = ["clust", "claude-code", "cline", "gemini-cli", "gemini", "hermes", "codex", "opencode", "aider", "goose"];
+  const expected = ["clust", "claude-code", "cline", "antigravity", "agy", "hermes", "codex", "opencode", "aider", "goose"];
   for (const name of expected) {
     assert.ok(BUILTIN_ADAPTERS[name], `Missing adapter ${name}`);
     const adapter = resolveAdapter(name);
