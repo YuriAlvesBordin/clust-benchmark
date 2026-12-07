@@ -16,6 +16,7 @@ By default, every agent runs on a single provider (**Anthropic**) with **Claude 
 | Orchestrator Model | `claude-sonnet-5-5` (`effort: medium`) | `benchmark.config.yaml` or `--model` / `--effort` |
 | Subagent Model | `claude-haiku-5-5` (`effort: medium`, except `antigravity` which runs Sonnet-only) | `benchmark.config.yaml` or `--subagent-model` / `--subagent-effort` / `--no-orchestrator` |
 | Effort Enforcement | `medium` via CLI flags + Anthropic `output_config.effort` in proxy | `--enforce-effort` / `--no-enforce-effort` |
+| Execution Mode | **Real interactive TUI** inside ConPTY/PTY (no headless `-p`/`--oneshot`/`run` flags), measuring TUI first-render latency & PTY output | `execution_mode: tui` in `benchmark.config.yaml` |
 | Repeated Trials | `3` trials per task (`median`, `mean`, `stddev`, `iqr`, `p25`, `p75`, `min`, `max`) | `--repeats <N>` |
 | Execution Schedule | `interleaved` round-robin across agents per `(trial, task)` to cancel API/network drift | `--interleaved` / `--no-interleaved` |
 | Token & Cost Accounting | **Non-Cached + Output Tokens**, Cache Hit %, Total Tokens, per-model split, & **USD Cost** | `pricing_usd_per_1m` in `benchmark.config.yaml` or `--prices` |

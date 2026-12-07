@@ -42,6 +42,7 @@
         "id": { "type": "string", "minLength": 1 },
         "suite": { "type": "string", "minLength": 1 },
         "suite_version": { "type": "string", "minLength": 1 },
+        "execution_mode": { "type": "string", "enum": ["tui", "headless"] },
         "started_at": { "type": "string", "minLength": 1 },
         "finished_at": { "type": "string", "minLength": 1 },
         "duration_s": { "type": "number", "minimum": 0 },
@@ -59,7 +60,7 @@
       "properties": {
         "name": { "type": "string", "minLength": 1 },
         "version": { "type": "string" },
-        "telemetry_source": { "type": "string", "enum": ["proxy", "agent_json", "hybrid", "none"] },
+        "telemetry_source": { "type": "string", "enum": ["proxy", "agent_json", "session_log", "hybrid", "none"] },
         "command_template": { "type": "string" },
         "model": {
           "type": "object",
@@ -142,6 +143,7 @@
             "p95_wall_s": { "type": "number", "minimum": 0 },
             "total_api_wait_s": { "type": "number", "minimum": 0 },
             "parallel_speedup_x": { "type": "number", "minimum": 0 },
+            "tui_first_render_ms": { "type": ["number", "null"], "minimum": 0 },
             "wall_s_stats": { "$ref": "#/definitions/dispersion_stats" }
           }
         },
@@ -285,7 +287,9 @@
               "finished_at": { "type": "string" },
               "wall_s": { "type": "number", "minimum": 0 },
               "api_wait_s": { "type": "number", "minimum": 0 },
-              "parallel_speedup_x": { "type": "number", "minimum": 0 }
+              "parallel_speedup_x": { "type": "number", "minimum": 0 },
+              "tui_first_render_ms": { "type": ["number", "null"], "minimum": 0 },
+              "tui_pty_bytes": { "type": ["integer", "null"], "minimum": 0 }
             }
           },
           "process": {
@@ -343,6 +347,8 @@
                 "turns": { "type": ["integer", "null"], "minimum": 0 },
                 "wall_s": { "type": "number", "minimum": 0 },
                 "api_wait_s": { "type": "number", "minimum": 0 },
+                "tui_first_render_ms": { "type": ["number", "null"], "minimum": 0 },
+                "tui_pty_bytes": { "type": ["integer", "null"], "minimum": 0 },
                 "tokens": { "type": "object" },
                 "tool_calls": { "type": "object" },
                 "file_count": { "type": "integer", "minimum": 0 },

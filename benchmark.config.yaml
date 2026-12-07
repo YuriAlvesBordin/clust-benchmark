@@ -5,6 +5,7 @@ provider:
   api_key_env: ANTHROPIC_API_KEY
   enforce_single_provider: true
 defaults:
+  execution_mode: tui
   effort: medium
   enforce_effort_in_proxy: true
   repeats: 3

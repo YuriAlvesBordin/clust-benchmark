@@ -65,6 +65,7 @@ export function buildReportMarkdown(report) {
   lines.push(`# Benchmark Report: ${report.agent.name} (${modelHeadline})`);
   lines.push("");
   lines.push(`- **Benchmark ID**: \`${report.benchmark.id}\``);
+  lines.push(`- **Execution Mode**: \`${report.benchmark?.execution_mode || "tui"}\``);
   lines.push(`- **Branch**: \`${report.benchmark.branch || "unassigned"}\``);
   lines.push(`- **Provider**: \`${provider}\``);
   lines.push(`- **Orchestrator Model**: \`${primaryModel}\` (\`effort: ${effort}\`)`);
@@ -90,6 +91,9 @@ export function buildReportMarkdown(report) {
     `| Median Wall Time (Sum) | ${report.summary.timing.total_wall_s}s (per-task IQR: ${report.summary.timing.wall_s_stats?.iqr ?? "—"}s) |`
   );
   lines.push(`| Total API Wait Time | ${report.summary.timing.total_api_wait_s}s |`);
+  if (typeof report.summary.timing.tui_first_render_ms === "number") {
+    lines.push(`| TUI First Render (Median) | ${report.summary.timing.tui_first_render_ms} ms |`);
+  }
   lines.push(`| Non-Cached + Output Tokens | ${billable.toLocaleString("en-US")} |`);
   lines.push(
     `| Total Tokens (Cache Hit %) | ${(tok.total_tokens || 0).toLocaleString("en-US")} (${cachePct}%) |`

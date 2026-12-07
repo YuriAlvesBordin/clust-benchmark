@@ -15,6 +15,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { isWindowsScript, measureFootprint, percentile, resolveAdapter } from "./adapters.mjs";
+import { resolvePythonExecutable, runAgentInPty } from "./pty.mjs";
 import { collectWorkspaceArtifacts } from "./collector.mjs";
 import { generateLeaderboard } from "./leaderboard.mjs";
 import { TelemetryProxy } from "./proxy.mjs";
@@ -120,7 +121,11 @@ function gitHeadSha(repoDir) {
 }
 
 function detectPythonVersion() {
-  for (const bin of ["python3", "python"]) {
+  const candidates = [];
+  const py = resolvePythonExecutable();
+  if (py) candidates.push(py);
+  candidates.push("python3", "python");
+  for (const bin of candidates) {
     const r = spawnSync(bin, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     if (r.status === 0) {
       const out = (r.stdout || r.stderr || "").trim();
@@ -457,62 +462,108 @@ async function runCohortForModel({
       const proxyKey = `${taskDef.id}#${trial}`;
       if (st.proxy) st.proxy.setTask(proxyKey);
 
+      const startedAtMs = Date.now();
+      const trialCtx = { ...st.ctx, startedAtMs };
       const inv = st.spec.adapter.buildInvocation({
         binPath: st.spec.binPath,
         prompt,
         ws: wsDir,
-        ctx: st.ctx,
+        ctx: trialCtx,
       });
       const timeoutMs =
         (opts.timeout || taskDef.timeoutSeconds || cfg.defaults?.timeout_seconds || 600) * 1000;
 
       const orchLabel = st.subagentModel ? `${modelSpec.id}->${st.subagentModel}` : modelSpec.id;
+      const modeLabel = inv.mode === "tui" ? "tui" : "headless";
       console.log(
-        `[bench] [${interleaved && agentSpecs.length > 1 ? "interleaved" : "seq"}] ${st.spec.name} | ${orchLabel}@${effectiveEffort} | task=${taskDef.id} | trial ${trial}/${repeats}...`
+        `[bench] [${interleaved && agentSpecs.length > 1 ? "interleaved" : "seq"}:${modeLabel}] ${st.spec.name} | ${orchLabel}@${effectiveEffort} | task=${taskDef.id} | trial ${trial}/${repeats}...`
       );
 
       const startedAt = new Date().toISOString();
-      const proc = await runAgentProcess({
-        cmd: inv.cmd,
-        args: inv.args,
-        cwd: wsDir,
-        env: st.baseEnv,
-        stdinText: inv.stdin,
-        timeoutMs,
-      });
+      const proc =
+        inv.mode === "tui"
+          ? await runAgentInPty({
+              cmd: inv.cmd,
+              args: inv.args,
+              cwd: wsDir,
+              env: st.baseEnv,
+              timeoutMs,
+              tuiConfig: {
+                ...(inv.tui || {}),
+                workspaceDir: wsDir,
+                transcriptFile: path.join(st.outDir, `pty_${taskDef.id}_t${trial}.log`),
+              },
+              runTmp: st.ctx.runTmp,
+            })
+          : await runAgentProcess({
+              cmd: inv.cmd,
+              args: inv.args,
+              cwd: wsDir,
+              env: st.baseEnv,
+              stdinText: inv.stdin,
+              timeoutMs,
+            });
       const finishedAt = new Date().toISOString();
 
-      const parsedStdout = st.spec.adapter.parseOutput(proc.stdout, proc.stderr);
+      const parsedTelemetry = st.spec.adapter.collectTelemetry({
+        ws: wsDir,
+        ctx: trialCtx,
+        inv,
+        startedAtMs,
+        stdout: proc.stdout,
+        stderr: proc.stderr,
+      });
       const proxyData = st.proxy ? st.proxy.getTaskSummary(proxyKey) : null;
       const usedProxy = Boolean(proxyData && proxyData.events.length > 0);
-      const usedAgentJson = Boolean(parsedStdout && parsedStdout.tokens);
+      const usedSessionLog = parsedTelemetry?.source === "session_log" && Boolean(parsedTelemetry?.tokens);
+      const usedAgentJson = Boolean(parsedTelemetry && parsedTelemetry.tokens);
+
+      let reportedCost = parsedTelemetry.cost_usd;
+      if (
+        typeof reportedCost !== "number" &&
+        Array.isArray(parsedTelemetry.by_model) &&
+        parsedTelemetry.by_model.length > 0
+      ) {
+        let sumModelCost = 0;
+        let anyPriced = false;
+        for (const bm of parsedTelemetry.by_model) {
+          const c =
+            typeof bm.est_cost_usd === "number" ? bm.est_cost_usd : estimateCostUsd(bm.model, bm, pricesMap);
+          if (typeof c === "number") {
+            bm.est_cost_usd = c;
+            sumModelCost += c;
+            anyPriced = true;
+          }
+        }
+        if (anyPriced) reportedCost = round(sumModelCost, 6);
+      }
 
       const rawTokens = usedProxy
         ? proxyData.tokens
         : usedAgentJson
-          ? parsedStdout.tokens
+          ? parsedTelemetry.tokens
           : emptyTokenObj();
 
       const tokens = enrichTokens(
         rawTokens,
         modelSpec.id,
         pricesMap,
-        parsedStdout.cost_usd
+        reportedCost
       );
 
       const apiWaitS = usedProxy
         ? proxyData.api_wait_s
-        : typeof parsedStdout.api_wait_s === "number"
-          ? parsedStdout.api_wait_s
+        : typeof parsedTelemetry.api_wait_s === "number"
+          ? parsedTelemetry.api_wait_s
           : 0;
       const speedupX = proc.wallS > 0 && apiWaitS > 0 ? round(apiWaitS / proc.wallS, 3) : 1;
 
       const toolCalls = usedProxy
         ? proxyData.tool_calls
-        : {
-            emitted: parsedStdout.tool_calls_count || 0,
-            executed: parsedStdout.tool_calls_count || 0,
-            succeeded: parsedStdout.tool_calls_count || 0,
+        : parsedTelemetry.tool_calls || {
+            emitted: parsedTelemetry.tool_calls_count || 0,
+            executed: parsedTelemetry.tool_calls_count || 0,
+            succeeded: parsedTelemetry.tool_calls_count || 0,
             failed: 0,
             malformed_json: 0,
             by_tool: [],
@@ -525,10 +576,15 @@ async function runCohortForModel({
         `projects/${taskDef.outputSubdir}`
       );
 
-      const status = proc.timedOut ? "timeout" : proc.exitCode === 0 ? "completed" : "failed";
+      const isCompleted = inv.mode === "tui" ? Boolean(proc.completed) : proc.exitCode === 0;
+      const status = proc.timedOut ? "timeout" : isCompleted ? "completed" : "failed";
 
+      const renderInfo =
+        typeof proc.firstRenderMs === "number"
+          ? ` | render=${proc.firstRenderMs}ms (${proc.completionReason || "done"})`
+          : "";
       console.log(
-        `[bench] -> ${st.spec.name}/${taskDef.id} t${trial}: ${status} in ${proc.wallS}s | billable=${tokens.billable_non_cached_tokens} | total=${tokens.total_tokens} | $${tokens.est_cost_usd ?? "?"} | files=${artifacts.file_count}`
+        `[bench] -> ${st.spec.name}/${taskDef.id} t${trial}: ${status} in ${proc.wallS}s${renderInfo} | billable=${tokens.billable_non_cached_tokens} | total=${tokens.total_tokens} | $${tokens.est_cost_usd ?? "?"} | files=${artifacts.file_count}`
       );
 
       st.trialsByTask.get(taskDef.id).push({
@@ -537,23 +593,27 @@ async function runCohortForModel({
         status,
         exitCode: proc.exitCode,
         timedOut: proc.timedOut,
-        turns: parsedStdout.turns ?? null,
+        turns: parsedTelemetry.turns ?? null,
         startedAt,
         finishedAt,
         wallS: proc.wallS,
         apiWaitS,
         speedupX,
-        ttftMs: parsedStdout.ttft_ms ?? null,
-        parsedModel: parsedStdout.model || modelSpec.id,
-        parsedByModel: parsedStdout.by_model || [],
+        firstRenderMs: typeof proc.firstRenderMs === "number" ? proc.firstRenderMs : null,
+        ptyBytes: typeof proc.ptyBytes === "number" ? proc.ptyBytes : null,
+        completionReason: proc.completionReason || null,
+        ttftMs: parsedTelemetry.ttft_ms ?? null,
+        parsedModel: parsedTelemetry.model || modelSpec.id,
+        parsedByModel: parsedTelemetry.by_model || [],
         usedProxy,
+        usedSessionLog,
         usedAgentJson,
         proxyData,
         tokens,
         toolCalls,
         artifacts,
         stagedTrialDir,
-        stderrTail: proc.stderr.slice(-800),
+        stderrTail: (proc.stderr || "").slice(-800),
       });
     }
 
@@ -566,6 +626,7 @@ async function runCohortForModel({
       const allLatencies = [];
       const allTtfts = [];
       const allTrialWalls = [];
+      const allFirstRenders = [];
       const modelAgg = new Map();
       const toolAgg = new Map();
       const telemetrySourceSet = new Set();
@@ -605,8 +666,10 @@ async function runCohortForModel({
 
         for (const tr of trials) {
           allTrialWalls.push(tr.wallS);
+          if (typeof tr.firstRenderMs === "number") allFirstRenders.push(tr.firstRenderMs);
           if (tr.usedProxy && tr.usedAgentJson) telemetrySourceSet.add("hybrid");
           else if (tr.usedProxy) telemetrySourceSet.add("proxy");
+          else if (tr.usedSessionLog) telemetrySourceSet.add("session_log");
           else if (tr.usedAgentJson) telemetrySourceSet.add("agent_json");
           else telemetrySourceSet.add("none");
 
@@ -702,6 +765,15 @@ async function runCohortForModel({
           )
         );
 
+        const firstRenderStats = computeStats(
+          trials.map((t) => t.firstRenderMs).filter((v) => typeof v === "number"),
+          1
+        );
+        const ptyBytesStats = computeStats(
+          trials.map((t) => t.ptyBytes).filter((v) => typeof v === "number"),
+          0
+        );
+
         taskReports.push({
           id: taskDef.id,
           title: taskDef.title,
@@ -715,6 +787,8 @@ async function runCohortForModel({
             wall_s: medWall,
             api_wait_s: medApiWait,
             parallel_speedup_x: medWall > 0 && medApiWait > 0 ? round(medApiWait / medWall, 3) : 1,
+            tui_first_render_ms: firstRenderStats.median,
+            tui_pty_bytes: ptyBytesStats.median !== null ? Math.round(ptyBytesStats.median) : null,
           },
           process: {
             exit_code: rep.exitCode,
@@ -748,6 +822,8 @@ async function runCohortForModel({
             turns: t.turns,
             wall_s: t.wallS,
             api_wait_s: t.apiWaitS,
+            tui_first_render_ms: t.firstRenderMs,
+            tui_pty_bytes: t.ptyBytes,
             tokens: t.tokens,
             tool_calls: t.toolCalls,
             file_count: t.artifacts.file_count,
@@ -832,11 +908,15 @@ async function runCohortForModel({
       const sortedTtft = [...allTtfts].sort((a, b) => a - b);
       const telemetrySource = telemetrySourceSet.has("hybrid")
         ? "hybrid"
-        : telemetrySourceSet.has("proxy")
-          ? "proxy"
-          : telemetrySourceSet.has("agent_json")
-            ? "agent_json"
-            : "none";
+        : telemetrySourceSet.has("proxy") && telemetrySourceSet.has("session_log")
+          ? "hybrid"
+          : telemetrySourceSet.has("proxy")
+            ? "proxy"
+            : telemetrySourceSet.has("session_log")
+              ? "session_log"
+              : telemetrySourceSet.has("agent_json")
+                ? "agent_json"
+                : "none";
 
       const branchSlug = opts.branch || sanitizeBranchSlug(st.spec.name);
       const overallWallStats = computeStats(allTrialWalls, 3);
@@ -847,6 +927,7 @@ async function runCohortForModel({
           id: `${st.slug}-${new Date().toISOString().replace(/[:.]/g, "-")}`,
           suite: manifest.suite,
           suite_version: manifest.version,
+          execution_mode: cfg.defaults?.execution_mode || "tui",
           started_at: st.startedAt,
           finished_at: benchFinishedAt,
           duration_s: totalDurationS,
@@ -909,6 +990,9 @@ async function runCohortForModel({
               totalWallMedianS > 0 && totalApiWaitS > 0
                 ? round(totalApiWaitS / totalWallMedianS, 3)
                 : 1,
+            tui_first_render_ms: allFirstRenders.length
+              ? round(computeStats(allFirstRenders, 1).median, 1)
+              : null,
             wall_s_stats: overallWallStats,
           },
           tokens: {

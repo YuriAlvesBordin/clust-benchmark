@@ -10,7 +10,14 @@ import { parseYaml, stringifyYaml } from "../harness/yaml.mjs";
 import { TelemetryProxy, classifyToolResult } from "../harness/proxy.mjs";
 import { collectWorkspaceArtifacts } from "../harness/collector.mjs";
 import { auditSubmission } from "../evaluators/security_guard.mjs";
-import { BUILTIN_ADAPTERS, ClaudeCodeAdapter, pickWindowsExecutable, resolveAdapter } from "../harness/adapters.mjs";
+import {
+  BUILTIN_ADAPTERS,
+  ClaudeCodeAdapter,
+  parseClaudeSessionTranscripts,
+  pickWindowsExecutable,
+  resolveAdapter,
+} from "../harness/adapters.mjs";
+import { runAgentInPty } from "../harness/pty.mjs";
 import { computeStats, estimateCostUsd, loadBenchmarkConfig } from "../harness/cli.mjs";
 import { generateLeaderboard } from "../harness/leaderboard.mjs";
 
@@ -54,64 +61,93 @@ test("benchmark.config.yaml defaults to Anthropic Sonnet orchestrating Haiku at 
   assert.equal(cfg.pricing_usd_per_1m["claude-haiku-5-5"].output, 5.0);
 });
 
-test("all built-in adapters resolve and build valid invocations", () => {
+test("all built-in adapters resolve and build valid interactive TUI invocations", () => {
   const expected = ["clust", "claude-code", "antigravity", "agy", "hermes", "opencode", "goose"];
-  for (const name of expected) {
-    assert.ok(BUILTIN_ADAPTERS[name], `Missing adapter ${name}`);
-    const adapter = resolveAdapter(name);
-    const inv = adapter.buildInvocation({
-      binPath: name,
-      prompt: "Build tetris",
-      ws: "/tmp/ws",
-      ctx: {
-        model: "claude-sonnet-5-5",
-        subagentModel: "claude-haiku-5-5",
-        effort: "medium",
-        provider: "anthropic",
-      },
-    });
-    assert.ok(inv.cmd);
-    assert.ok(Array.isArray(inv.args));
-  }
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "bench-adapters-tui-"));
+  const headlessFlags = new Set(["-p", "--print", "--oneshot", "run", "--output-format"]);
 
-  const agy = resolveAdapter("agy");
-  assert.equal(agy.supportsOrchestrator, false);
-  const agyInv = agy.buildInvocation({
-    binPath: "agy",
-    prompt: "Build tetris",
-    ctx: { model: "claude-sonnet-5-5", effort: "medium" },
-  });
-  assert.equal(agyInv.args[agyInv.args.indexOf("--model") + 1], "claude-sonnet-5-5-medium");
-  assert.equal(agyInv.args[agyInv.args.indexOf("--effort") + 1], "medium");
-
-  const opencodeInv = resolveAdapter("opencode").buildInvocation({
-    binPath: "opencode.cmd",
-    prompt: "Build tetris",
-    ws: "/tmp/ws",
-    ctx: { model: "claude-sonnet-5-5", effort: "medium", provider: "anthropic" },
-  });
-  assert.ok(opencodeInv.args.includes("--auto"));
-  assert.equal(opencodeInv.args[opencodeInv.args.indexOf("--format") + 1], "json");
-  assert.equal(opencodeInv.args[opencodeInv.args.indexOf("--variant") + 1], "medium");
-
-  const gooseInv = resolveAdapter("goose").buildInvocation({
-    binPath: "goose.exe",
-    prompt: "Build tetris",
-    ctx: { model: "claude-sonnet-5-5", effort: "medium" },
-  });
-  assert.equal(gooseInv.stdin, "Build tetris");
-  assert.ok(gooseInv.args.includes("-i"));
-  assert.ok(gooseInv.args.includes("-"));
-
-  const tmpPick = fs.mkdtempSync(path.join(os.tmpdir(), "bench-pick-"));
   try {
+    for (const name of expected) {
+      assert.ok(BUILTIN_ADAPTERS[name], `Missing adapter ${name}`);
+      const adapter = resolveAdapter(name);
+      const inv = adapter.buildInvocation({
+        binPath: name,
+        prompt: "Build tetris",
+        ws: tmpRoot,
+        ctx: {
+          model: "claude-sonnet-5-5",
+          subagentModel: "claude-haiku-5-5",
+          effort: "medium",
+          provider: "anthropic",
+          runTmp: tmpRoot,
+        },
+      });
+      assert.ok(inv.cmd);
+      assert.equal(inv.mode, "tui", `${name} must run in TUI mode`);
+      assert.equal(inv.stdin, null, `${name} must not pass piped stdin in TUI mode`);
+      assert.ok(Array.isArray(inv.args));
+      for (const flag of inv.args) {
+        assert.equal(headlessFlags.has(flag), false, `${name} must not pass headless flag "${flag}"`);
+      }
+    }
+
+    const clustInv = resolveAdapter("clust").buildInvocation({
+      binPath: "clust",
+      prompt: "Build tetris",
+      ws: tmpRoot,
+      ctx: { model: "claude-sonnet-5-5", effort: "medium", runTmp: tmpRoot, clustHome: tmpRoot },
+    });
+    assert.equal(clustInv.tui.promptPaste, "Build tetris");
+    assert.equal(clustInv.tui.sessionWatch.kind, "clust_session");
+
+    const agy = resolveAdapter("agy");
+    assert.equal(agy.supportsOrchestrator, false);
+    const agyInv = agy.buildInvocation({
+      binPath: "agy",
+      prompt: "Build tetris",
+      ctx: { model: "claude-sonnet-5-5", effort: "medium", runTmp: tmpRoot },
+    });
+    assert.equal(agyInv.args[agyInv.args.indexOf("--prompt-interactive") + 1], "Build tetris");
+    assert.equal(agyInv.args[agyInv.args.indexOf("--model") + 1], "claude-sonnet-5-5-medium");
+    assert.equal(agyInv.args[agyInv.args.indexOf("--effort") + 1], "medium");
+    assert.ok(agyInv.args.includes("--log-file"));
+
+    const hermesInv = resolveAdapter("hermes").buildInvocation({
+      binPath: "hermes",
+      prompt: "Build tetris",
+      ws: tmpRoot,
+      ctx: { model: "claude-sonnet-5-5", effort: "medium", provider: "anthropic", runTmp: tmpRoot },
+    });
+    assert.equal(hermesInv.args[0], "chat");
+    assert.ok(hermesInv.args.includes("--tui"));
+    const qFile = hermesInv.args[hermesInv.args.indexOf("--query-file") + 1];
+    assert.equal(fs.readFileSync(qFile, "utf8"), "Build tetris");
+
+    const opencodeInv = resolveAdapter("opencode").buildInvocation({
+      binPath: "opencode.cmd",
+      prompt: "Build tetris",
+      ws: tmpRoot,
+      ctx: { model: "claude-sonnet-5-5", effort: "medium", provider: "anthropic", runTmp: tmpRoot },
+    });
+    assert.ok(opencodeInv.args.includes("--auto"));
+    assert.equal(opencodeInv.tui.promptPaste, "Build tetris");
+
+    const gooseInv = resolveAdapter("goose").buildInvocation({
+      binPath: "goose.exe",
+      prompt: "Build tetris",
+      ctx: { model: "claude-sonnet-5-5", effort: "medium", runTmp: tmpRoot },
+    });
+    assert.equal(gooseInv.args[0], "session");
+    assert.equal(gooseInv.tui.promptPaste, "Build tetris");
+
+    const tmpPick = fs.mkdtempSync(path.join(tmpRoot, "pick-"));
     const shim = path.join(tmpPick, "opencode");
     const cmd = path.join(tmpPick, "opencode.cmd");
     fs.writeFileSync(shim, "#!/bin/sh\n");
     fs.writeFileSync(cmd, "@echo off\n");
     assert.equal(pickWindowsExecutable([shim, cmd]), cmd);
   } finally {
-    fs.rmSync(tmpPick, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
 
@@ -140,7 +176,7 @@ test("computeStats and estimateCostUsd compute accurate dispersion and USD cost"
   assert.equal(cost, 5.175);
 });
 
-test("ClaudeCodeAdapter configures subagent Haiku env, --effort flag, and multi-model usage parsing", () => {
+test("ClaudeCodeAdapter configures TUI Stop hook, subagent Haiku env, --effort flag, and multi-model usage parsing", () => {
   const adapter = new ClaudeCodeAdapter();
   const env = adapter.prepareAgent({
     model: "claude-sonnet-5-5",
@@ -151,14 +187,26 @@ test("ClaudeCodeAdapter configures subagent Haiku env, --effort flag, and multi-
   assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, "claude-sonnet-5-5");
   assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "claude-haiku-5-5");
 
-  const inv = adapter.buildInvocation({
-    binPath: "claude",
-    prompt: "Build tetris",
-    ctx: { model: "claude-sonnet-5-5", effort: "medium" },
-  });
-  assert.ok(inv.args.includes("--effort"));
-  assert.equal(inv.args[inv.args.indexOf("--effort") + 1], "medium");
-  assert.equal(inv.args[inv.args.indexOf("--model") + 1], "claude-sonnet-5-5");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-claude-inv-"));
+  try {
+    const inv = adapter.buildInvocation({
+      binPath: "claude",
+      prompt: "Build tetris",
+      ctx: { model: "claude-sonnet-5-5", effort: "medium", runTmp: tmpDir },
+    });
+    assert.equal(inv.mode, "tui");
+    assert.ok(inv.args.includes("--effort"));
+    assert.equal(inv.args[inv.args.indexOf("--effort") + 1], "medium");
+    assert.equal(inv.args[inv.args.indexOf("--model") + 1], "claude-sonnet-5-5");
+    assert.ok(inv.args.includes("--session-id"));
+    assert.ok(inv.args.includes("--settings"));
+    assert.equal(inv.args.at(-1), "Build tetris");
+    const hookCfg = JSON.parse(fs.readFileSync(inv.meta.hookSettingsPath, "utf8"));
+    assert.ok(Array.isArray(hookCfg.hooks.Stop));
+    assert.ok(inv.tui.doneFile);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 
   const parsed = adapter.parseOutput(
     JSON.stringify({
@@ -183,6 +231,171 @@ test("ClaudeCodeAdapter configures subagent Haiku env, --effort flag, and multi-
   assert.equal(parsed.by_model.length, 2);
   assert.equal(parsed.by_model[1].model, "claude-haiku-5-5");
   assert.equal(parsed.tokens.billable_non_cached_tokens, 190);
+});
+
+test("parseClaudeSessionTranscripts deduplicates streaming chunks and aggregates subagents and tool calls", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-claude-jsonl-"));
+  try {
+    const mainJsonl = path.join(tmpDir, "sess.jsonl");
+    const subJsonl = path.join(tmpDir, "sub1.jsonl");
+    fs.writeFileSync(
+      mainJsonl,
+      [
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            id: "msg_1",
+            model: "claude-sonnet-5-5",
+            content: [{ type: "tool_use", id: "tu_1", name: "Write" }],
+            usage: { input_tokens: 100, cache_creation_input_tokens: 20, cache_read_input_tokens: 200, output_tokens: 5 },
+          },
+        }),
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            id: "msg_1",
+            model: "claude-sonnet-5-5",
+            content: [
+              { type: "tool_use", id: "tu_1", name: "Write" },
+              { type: "tool_use", id: "tu_2", name: "Bash" },
+            ],
+            usage: { input_tokens: 100, cache_creation_input_tokens: 20, cache_read_input_tokens: 200, output_tokens: 40 },
+          },
+        }),
+        JSON.stringify({
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: "tu_1", is_error: false },
+              { type: "tool_result", tool_use_id: "tu_2", is_error: true },
+            ],
+          },
+        }),
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(
+      subJsonl,
+      [
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            id: "msg_sub_1",
+            model: "claude-haiku-5-5",
+            content: [{ type: "tool_use", id: "tu_3", name: "Read" }],
+            usage: { input_tokens: 30, cache_creation_input_tokens: 0, cache_read_input_tokens: 50, output_tokens: 10 },
+          },
+        }),
+        JSON.stringify({
+          type: "user",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "tu_3", is_error: false }],
+          },
+        }),
+      ].join("\n"),
+      "utf8"
+    );
+
+    const res = parseClaudeSessionTranscripts([mainJsonl, subJsonl]);
+    assert.equal(res.source, "session_log");
+    assert.equal(res.model, "claude-sonnet-5-5");
+    assert.equal(res.turns, 2);
+    assert.equal(res.by_model.length, 2);
+    assert.equal(res.tokens.billable_non_cached_tokens, 200);
+    assert.equal(res.tokens.total_tokens, 450);
+    assert.equal(res.tool_calls.emitted, 3);
+    assert.equal(res.tool_calls.executed, 3);
+    assert.equal(res.tool_calls.succeeded, 2);
+    assert.equal(res.tool_calls.failed, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runAgentInPty drives a real interactive TUI over ConPTY/PTY with DSR, trust prompt, multiline paste, and doneFile", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-real-pty-"));
+  try {
+    const mockScript = path.join(tmpDir, "mock_tui.mjs");
+    const doneFile = path.join(tmpDir, "done.json");
+    const receivedFile = path.join(tmpDir, "received.txt");
+    const multilinePrompt = "Line 1: build tetris\nLine 2: keep ASCII only";
+
+    fs.writeFileSync(
+      mockScript,
+      `
+import fs from "node:fs";
+const doneFile = ${JSON.stringify(doneFile)};
+const receivedFile = ${JSON.stringify(receivedFile)};
+
+if (process.stdin.setRawMode) process.stdin.setRawMode(true);
+process.stdin.resume();
+
+let buf = "";
+let stage = "dsr";
+process.stdout.write("\\x1b[32mMock TUI Ready\\x1b[0m\\r\\n\\x1b[6n");
+
+process.stdin.on("data", (chunk) => {
+  buf += chunk.toString("utf8");
+  if (stage === "dsr" && /\\x1b\\[\\d+;\\d+R/.test(buf)) {
+    stage = "trust";
+    buf = "";
+    process.stdout.write("\\r\\nDo you trust this folder? Press Enter to confirm\\r\\n");
+    return;
+  }
+  if (stage === "trust" && buf.includes("\\r")) {
+    stage = "prompt";
+    buf = "";
+    process.stdout.write("\\r\\nReady> ");
+    return;
+  }
+  if (stage === "prompt" && buf.includes("\\x1b[200~") && buf.includes("\\x1b[201~") && buf.endsWith("\\r")) {
+    const start = buf.indexOf("\\x1b[200~") + 6;
+    const end = buf.indexOf("\\x1b[201~");
+    const pasted = buf.slice(start, end);
+    fs.writeFileSync(receivedFile, pasted, "utf8");
+    fs.writeFileSync(doneFile, JSON.stringify({ ok: true }), "utf8");
+    stage = "wait_exit";
+    buf = "";
+    process.stdout.write("\\r\\nDone building project!\\r\\n");
+    return;
+  }
+  if (stage === "wait_exit" && buf.includes("/exit")) {
+    process.exit(0);
+  }
+});
+`,
+      "utf8"
+    );
+
+    const res = await runAgentInPty({
+      cmd: process.execPath,
+      args: [mockScript],
+      cwd: tmpDir,
+      env: {},
+      timeoutMs: 20000,
+      tuiConfig: {
+        promptPaste: multilinePrompt,
+        bracketedPaste: true,
+        promptDelayS: 1.0,
+        autoTrust: true,
+        doneFile,
+        idleSeconds: 15,
+        exitSequences: ["/exit\r"],
+      },
+      runTmp: tmpDir,
+    });
+
+    assert.equal(res.completed, true, `Expected completion, got stderr=${res.stderr} reason=${res.completionReason}`);
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.completionReason, "done_file");
+    assert.ok(res.firstRenderMs >= 0);
+    assert.ok(res.ptyBytes > 0);
+    assert.equal(fs.readFileSync(receivedFile, "utf8"), multilinePrompt);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("generateLeaderboard computes Clust-relative percentages across orchestrated cohorts", () => {

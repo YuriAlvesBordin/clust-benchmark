@@ -1,10 +1,13 @@
 /**
  * Pluggable agent adapters for running Clust and competing CLI coding agents
- * under a configurable single-provider Anthropic standard (default: Claude Sonnet
- * and Claude Haiku at `medium` effort).
+ * strictly in their real interactive TUI mode over ConPTY/PTY under a configurable
+ * single-provider Anthropic standard (default: Claude Sonnet and Claude Haiku at
+ * `medium` effort).
  */
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
+import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 
 export function isWindowsScript(binPath) {
@@ -128,6 +131,10 @@ class BaseAdapter {
   parseOutput(_stdout, _stderr) {
     return {};
   }
+
+  collectTelemetry({ stdout, stderr }) {
+    return this.parseOutput(stdout, stderr);
+  }
 }
 
 export class ClustAdapter extends BaseAdapter {
@@ -153,6 +160,7 @@ export class ClustAdapter extends BaseAdapter {
     if (!binPath) throw new Error("clust binary not found");
 
     const clustHome = path.join(ctx.runTmp, "clust_home");
+    ctx.clustHome = clustHome;
     fs.rmSync(clustHome, { recursive: true, force: true });
     fs.mkdirSync(clustHome, { recursive: true });
     env.CLUST_HOME = clustHome;
@@ -196,17 +204,122 @@ export class ClustAdapter extends BaseAdapter {
     return env;
   }
 
-  buildInvocation({ binPath, prompt, ctx }) {
+  buildInvocation({ binPath, prompt, ws, ctx }) {
     const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
     const effectiveModel =
       !isAnthropic && (ctx.proxyUrl || (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]))
         ? `bench:${ctx.model}`
         : ctx.model;
+    const clustHome = ctx.clustHome || process.env.CLUST_HOME || path.join(os.homedir(), ".clust");
+    const sessionsDir = path.join(clustHome, "sessions");
+    const startedAtMs = ctx.startedAtMs || Date.now();
     return {
+      mode: "tui",
       cmd: binPath,
-      args: ["-m", effectiveModel, "--output-format", "json", "--yes", "-p"],
-      stdin: prompt,
+      args: ["-m", effectiveModel, "--yes"],
+      stdin: null,
+      tui: {
+        promptPaste: prompt,
+        bracketedPaste: true,
+        promptDelayS: 1.5,
+        autoTrust: true,
+        idleSeconds: 25,
+        exitSequences: ["\x1b", "/exit\r", "\x03\x03"],
+        sessionWatch: {
+          kind: "clust_session",
+          dir: sessionsDir,
+          started_at_ms: startedAtMs,
+        },
+      },
+      meta: { sessionsDir, ws },
     };
+  }
+
+  collectTelemetry({ ws, ctx, inv, startedAtMs, stdout, stderr }) {
+    const sessionsDir =
+      inv?.meta?.sessionsDir ||
+      path.join(ctx?.clustHome || process.env.CLUST_HOME || path.join(os.homedir(), ".clust"), "sessions");
+    if (fs.existsSync(sessionsDir)) {
+      const minMtime = (startedAtMs || 0) - 2000;
+      const targetWs = ws ? path.resolve(ws).toLowerCase() : null;
+      const candidates = fs
+        .readdirSync(sessionsDir)
+        .filter((f) => f.endsWith(".json"))
+        .map((f) => {
+          const full = path.join(sessionsDir, f);
+          const st = fs.statSync(full);
+          return { full, mtime: st.mtimeMs };
+        })
+        .filter((c) => c.mtime >= minMtime)
+        .sort((a, b) => b.mtime - a.mtime);
+
+      let chosen = null;
+      for (const c of candidates) {
+        try {
+          const data = JSON.parse(fs.readFileSync(c.full, "utf8"));
+          if (targetWs && typeof data.project === "string" && path.resolve(data.project).toLowerCase() === targetWs) {
+            chosen = data;
+            break;
+          }
+          if (!chosen) chosen = data;
+        } catch {
+          // Continue checking candidate sessions
+        }
+      }
+
+      if (chosen && (chosen.usage || chosen.total_usage)) {
+        const u = chosen.total_usage || chosen.usage || {};
+        const tokens = buildTokenBreakdown({
+          input: Number(u.input_tokens || 0),
+          cacheCreate: Number(u.cache_creation_input_tokens || 0),
+          cacheRead: Number(u.cache_read_input_tokens || 0),
+          output: Number(u.output_tokens || 0),
+          thinking: Number(u.output_tokens_details?.thinking_tokens || 0),
+        });
+        const msgs = Array.isArray(chosen.messages) ? chosen.messages : [];
+        const turns = msgs.filter((m) => m && m.role === "assistant").length || null;
+        const byModel = [];
+        const mainTok = buildTokenBreakdown({
+          input: Number((chosen.usage || u).input_tokens || 0),
+          cacheCreate: Number((chosen.usage || u).cache_creation_input_tokens || 0),
+          cacheRead: Number((chosen.usage || u).cache_read_input_tokens || 0),
+          output: Number((chosen.usage || u).output_tokens || 0),
+          thinking: Number((chosen.usage || u).output_tokens_details?.thinking_tokens || 0),
+        });
+        if (chosen.model) {
+          byModel.push({
+            model: chosen.model,
+            requests: turns || 1,
+            ...mainTok,
+            est_cost_usd: null,
+          });
+        }
+        for (const [subModel, su] of Object.entries(chosen.subagent_usage || {})) {
+          if (!su || typeof su !== "object") continue;
+          const st = buildTokenBreakdown({
+            input: Number(su.input_tokens || 0),
+            cacheCreate: Number(su.cache_creation_input_tokens || 0),
+            cacheRead: Number(su.cache_read_input_tokens || 0),
+            output: Number(su.output_tokens || 0),
+            thinking: Number(su.output_tokens_details?.thinking_tokens || 0),
+          });
+          byModel.push({
+            model: subModel,
+            requests: Number(su.requests || 1),
+            ...st,
+            est_cost_usd: typeof su.cost_usd === "number" ? su.cost_usd : null,
+          });
+        }
+        return {
+          source: "session_log",
+          model: chosen.model || null,
+          turns,
+          by_model: byModel,
+          tokens,
+        };
+      }
+    }
+    return this.parseOutput(stdout, stderr);
   }
 
   parseOutput(stdout) {
@@ -274,6 +387,173 @@ export class ClustAdapter extends BaseAdapter {
   }
 }
 
+export function locateClaudeSessionFiles(sessionId) {
+  if (!sessionId) return [];
+  const cfgDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  const projectsDir = path.join(cfgDir, "projects");
+  if (!fs.existsSync(projectsDir)) return [];
+  const found = [];
+  for (const ent of fs.readdirSync(projectsDir, { withFileTypes: true })) {
+    if (!ent.isDirectory()) continue;
+    const subRoot = path.join(projectsDir, ent.name);
+    const mainFile = path.join(subRoot, `${sessionId}.jsonl`);
+    if (fs.existsSync(mainFile)) {
+      found.push(mainFile);
+      const subagentsDir = path.join(subRoot, sessionId, "subagents");
+      if (fs.existsSync(subagentsDir)) {
+        for (const sf of fs.readdirSync(subagentsDir)) {
+          if (sf.endsWith(".jsonl")) found.push(path.join(subagentsDir, sf));
+        }
+      }
+      break;
+    }
+  }
+  return found;
+}
+
+export function parseClaudeSessionTranscripts(sessionFiles) {
+  if (!Array.isArray(sessionFiles) || sessionFiles.length === 0) return {};
+
+  const assistantByMsgId = new Map();
+  const toolNamesById = new Map();
+  const toolResultsById = new Map();
+  let syntheticIdx = 0;
+
+  for (const filePath of sessionFiles) {
+    if (!filePath || !fs.existsSync(filePath)) continue;
+    const text = fs.readFileSync(filePath, "utf8");
+    for (const rawLine of text.split(/\r?\n/)) {
+      const ln = rawLine.trim();
+      if (!ln.startsWith("{")) continue;
+      let ev;
+      try {
+        ev = JSON.parse(ln);
+      } catch {
+        continue;
+      }
+      const msg = ev.message;
+      if (!msg || typeof msg !== "object") continue;
+
+      if (ev.type === "assistant" || msg.role === "assistant") {
+        const key = msg.id ? `id:${msg.id}` : `anon:${filePath}:${++syntheticIdx}`;
+        assistantByMsgId.set(key, { filePath, msg });
+      } else if (ev.type === "user" || msg.role === "user") {
+        if (Array.isArray(msg.content)) {
+          for (const blk of msg.content) {
+            if (blk && blk.type === "tool_result" && blk.tool_use_id) {
+              toolResultsById.set(blk.tool_use_id, Boolean(blk.is_error));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (assistantByMsgId.size === 0) return {};
+
+  let primaryModel = null;
+  const byModelMap = new Map();
+  const byToolMap = new Map();
+  let totalEmitted = 0;
+  let totalExecuted = 0;
+  let totalSucceeded = 0;
+  let totalFailed = 0;
+
+  for (const { msg } of assistantByMsgId.values()) {
+    const model = msg.model || "unknown";
+    if (!primaryModel && model !== "unknown") primaryModel = model;
+
+    if (Array.isArray(msg.content)) {
+      for (const blk of msg.content) {
+        if (blk && blk.type === "tool_use") {
+          const toolName = blk.name || "unknown";
+          if (blk.id) toolNamesById.set(blk.id, toolName);
+          totalEmitted++;
+          if (!byToolMap.has(toolName)) {
+            byToolMap.set(toolName, { tool: toolName, emitted: 0, succeeded: 0, failed: 0 });
+          }
+          byToolMap.get(toolName).emitted++;
+        }
+      }
+    }
+
+    const u = msg.usage || {};
+    const mTok = buildTokenBreakdown({
+      input: Number(u.input_tokens || 0),
+      cacheCreate: Number(u.cache_creation_input_tokens || 0),
+      cacheRead: Number(u.cache_read_input_tokens || 0),
+      output: Number(u.output_tokens || 0),
+      thinking: Number(u.output_tokens_details?.thinking_tokens || u.thinking_tokens || 0),
+    });
+
+    if (!byModelMap.has(model)) {
+      byModelMap.set(model, {
+        model,
+        requests: 0,
+        prompt_tokens: 0,
+        uncached_prompt_tokens: 0,
+        cache_creation_tokens: 0,
+        cached_tokens: 0,
+        completion_tokens: 0,
+        reasoning_tokens: 0,
+        billable_non_cached_tokens: 0,
+        total_tokens: 0,
+        est_cost_usd: null,
+      });
+    }
+    const agg = byModelMap.get(model);
+    agg.requests += 1;
+    agg.prompt_tokens += mTok.prompt_tokens;
+    agg.uncached_prompt_tokens += mTok.uncached_prompt_tokens;
+    agg.cache_creation_tokens += mTok.cache_creation_tokens;
+    agg.cached_tokens += mTok.cached_tokens;
+    agg.completion_tokens += mTok.completion_tokens;
+    agg.reasoning_tokens += mTok.reasoning_tokens;
+    agg.billable_non_cached_tokens += mTok.billable_non_cached_tokens;
+    agg.total_tokens += mTok.total_tokens;
+  }
+
+  for (const [id, isErr] of toolResultsById.entries()) {
+    const toolName = toolNamesById.get(id) || "unknown";
+    if (!byToolMap.has(toolName)) {
+      byToolMap.set(toolName, { tool: toolName, emitted: 0, succeeded: 0, failed: 0 });
+    }
+    totalExecuted++;
+    if (isErr) {
+      totalFailed++;
+      byToolMap.get(toolName).failed++;
+    } else {
+      totalSucceeded++;
+      byToolMap.get(toolName).succeeded++;
+    }
+  }
+
+  const byModel = Array.from(byModelMap.values());
+  const totalTokens = buildTokenBreakdown({
+    input: byModel.reduce((s, m) => s + Math.max(0, m.uncached_prompt_tokens - m.cache_creation_tokens), 0),
+    cacheCreate: byModel.reduce((s, m) => s + m.cache_creation_tokens, 0),
+    cacheRead: byModel.reduce((s, m) => s + m.cached_tokens, 0),
+    output: byModel.reduce((s, m) => s + m.completion_tokens, 0),
+    thinking: byModel.reduce((s, m) => s + m.reasoning_tokens, 0),
+  });
+
+  return {
+    source: "session_log",
+    model: primaryModel,
+    turns: assistantByMsgId.size,
+    by_model: byModel,
+    tokens: totalTokens,
+    tool_calls: {
+      emitted: totalEmitted,
+      executed: totalExecuted,
+      succeeded: totalSucceeded,
+      failed: totalFailed,
+      malformed_json: 0,
+      by_tool: Array.from(byToolMap.values()),
+    },
+  };
+}
+
 export class ClaudeCodeAdapter extends BaseAdapter {
   constructor() {
     super("claude-code", "claude");
@@ -299,26 +579,84 @@ export class ClaudeCodeAdapter extends BaseAdapter {
   }
 
   buildInvocation({ binPath, prompt, ctx }) {
+    const tmpDir = ctx.runTmp || os.tmpdir();
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const sessionId = crypto.randomUUID();
+    const doneFile = path.join(tmpDir, `claude_done_${sessionId}.json`);
+    const stopScriptPath = path.join(tmpDir, `claude_stop_${sessionId}.mjs`);
+    const hookSettingsPath = path.join(tmpDir, `claude_hooks_${sessionId}.json`);
+
+    fs.writeFileSync(
+      stopScriptPath,
+      `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(doneFile)}, JSON.stringify({ done: true, at: Date.now() }));\n`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      hookSettingsPath,
+      JSON.stringify(
+        {
+          hooks: {
+            Stop: [
+              {
+                hooks: [
+                  {
+                    type: "command",
+                    command: `node "${stopScriptPath}"`,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
     const args = [
-      "-p",
       "--model",
       ctx.model,
-      "--output-format",
-      "json",
-      "--no-session-persistence",
       "--permission-mode",
       "bypassPermissions",
       "--allowedTools",
       "Bash,Read,Edit,Write,Glob,Grep,Agent,Task",
+      "--session-id",
+      sessionId,
+      "--settings",
+      hookSettingsPath,
     ];
     if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
       args.push("--effort", ctx.effort);
     }
+    args.push(prompt);
+
     return {
+      mode: "tui",
       cmd: binPath,
       args,
-      stdin: prompt,
+      stdin: null,
+      tui: {
+        promptPaste: null,
+        autoTrust: true,
+        doneFile,
+        idleSeconds: 45,
+        exitSequences: ["\x1b", "/exit\r", "\x03\x03"],
+      },
+      meta: { sessionId, doneFile, hookSettingsPath, stopScriptPath },
     };
+  }
+
+  collectTelemetry({ inv, stdout, stderr }) {
+    const sessionId = inv?.meta?.sessionId;
+    if (sessionId) {
+      const files = locateClaudeSessionFiles(sessionId);
+      if (files.length > 0) {
+        const parsed = parseClaudeSessionTranscripts(files);
+        if (parsed && parsed.tokens) return parsed;
+      }
+    }
+    return this.parseOutput(stdout, stderr);
   }
 
   parseOutput(stdout) {
@@ -415,14 +753,15 @@ export class HermesAdapter extends BaseAdapter {
   }
 
   buildInvocation({ binPath, prompt, ws, ctx }) {
+    const tmpDir = ctx.runTmp || os.tmpdir();
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const promptFile = path.join(tmpDir, `hermes_prompt_${crypto.randomBytes(4).toString("hex")}.txt`);
+    fs.writeFileSync(promptFile, prompt, "utf8");
     const args = [
       "chat",
+      "--tui",
       "--query-file",
-      "-",
-      "--oneshot",
-      "--quiet",
-      "--format",
-      "stream-json",
+      promptFile,
       "--model",
       ctx.model,
       "--provider",
@@ -430,15 +769,23 @@ export class HermesAdapter extends BaseAdapter {
       "--yolo",
       "--safe-mode",
       "--in",
-      ws,
+      ws || process.cwd(),
     ];
     if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
       args.push("--reasoning", ctx.effort);
     }
     return {
+      mode: "tui",
       cmd: binPath,
       args,
-      stdin: prompt,
+      stdin: null,
+      tui: {
+        promptPaste: null,
+        autoTrust: true,
+        idleSeconds: 30,
+        exitSequences: ["\x1b", "/exit\r", "\x03\x03"],
+      },
+      meta: { promptFile },
     };
   }
 
@@ -477,7 +824,7 @@ export class HermesAdapter extends BaseAdapter {
 }
 
 /**
- * Google Antigravity CLI (`agy`). Headless mode: `agy -p "<prompt>"`.
+ * Google Antigravity CLI (`agy`). Interactive TUI mode: `agy --prompt-interactive "<prompt>"`.
  * AGY uses Sonnet only (no Haiku subagent model), mapping `claude-sonnet-5-5`
  * + effort `medium` -> `claude-sonnet-5-5-medium` as listed by `agy models`.
  * Permission flags can be overridden via AGY_BENCH_PERMISSION_FLAGS.
@@ -506,14 +853,34 @@ export class AntigravityAdapter extends BaseAdapter {
     ) {
       modelId = `${modelId}-${effort}`;
     }
-    const args = ["-p", prompt, "--model", modelId, "--output-format", "json"];
+    const tmpDir = ctx.runTmp || os.tmpdir();
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const logFile = path.join(tmpDir, `agy_${crypto.randomBytes(4).toString("hex")}.log`);
+    const args = ["--prompt-interactive", prompt, "--model", modelId];
     if (effort) args.push("--effort", effort);
-    args.push(...permissionFlags);
+    args.push("--log-file", logFile, ...permissionFlags);
     return {
+      mode: "tui",
       cmd: binPath,
       args,
       stdin: null,
+      tui: {
+        promptPaste: null,
+        autoTrust: true,
+        idleSeconds: 30,
+        exitSequences: ["\x1b", "/exit\r", "\x03\x03"],
+      },
+      meta: { logFile },
     };
+  }
+
+  collectTelemetry({ inv, stdout, stderr }) {
+    if (inv?.meta?.logFile && fs.existsSync(inv.meta.logFile)) {
+      const logContent = fs.readFileSync(inv.meta.logFile, "utf8");
+      const parsedLog = this.parseOutput(logContent, stderr);
+      if (parsedLog && parsedLog.tokens) return { ...parsedLog, source: "session_log" };
+    }
+    return this.parseOutput(stdout, stderr);
   }
 
   parseOutput(stdout) {
@@ -577,15 +944,24 @@ export class OpenCodeAdapter extends BaseAdapter {
     return env;
   }
 
-  buildInvocation({ binPath, prompt, ctx }) {
+  buildInvocation({ binPath, prompt, ws, ctx }) {
     const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
     const modelArg = ctx.proxyUrl || ctx.upstreamUrl || isAnthropic ? `bench/${ctx.model}` : ctx.model;
-    const args = ["run", "-m", modelArg, "--format", "json", "--auto"];
-    if (ctx.effort && ctx.effort !== "off" && ctx.effort !== "default") {
-      args.push("--variant", ctx.effort);
-    }
-    args.push(prompt);
-    return { cmd: binPath, args, stdin: null };
+    const args = [ws || ".", "-m", modelArg, "--auto"];
+    return {
+      mode: "tui",
+      cmd: binPath,
+      args,
+      stdin: null,
+      tui: {
+        promptPaste: prompt,
+        bracketedPaste: true,
+        promptDelayS: 2.5,
+        autoTrust: true,
+        idleSeconds: 30,
+        exitSequences: ["\x03\x03"],
+      },
+    };
   }
 }
 
@@ -615,8 +991,25 @@ export class GooseAdapter extends BaseAdapter {
     return env;
   }
 
-  buildInvocation({ binPath, prompt }) {
-    return { cmd: binPath, args: ["run", "-i", "-", "--no-session", "--stats"], stdin: prompt };
+  buildInvocation({ binPath, prompt, ctx }) {
+    const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
+    const provider = ctx.provider || (isAnthropic ? "anthropic" : "openai");
+    const sessionName = `bench-${crypto.randomBytes(4).toString("hex")}`;
+    return {
+      mode: "tui",
+      cmd: binPath,
+      args: ["session", "--name", sessionName, "--provider", provider, "--model", ctx.model],
+      stdin: null,
+      tui: {
+        promptPaste: prompt,
+        bracketedPaste: true,
+        promptDelayS: 2.0,
+        autoTrust: true,
+        idleSeconds: 30,
+        exitSequences: ["/exit\r", "\x04", "\x03\x03"],
+      },
+      meta: { sessionName },
+    };
   }
 }
 
@@ -655,7 +1048,20 @@ export class CustomAdapter extends BaseAdapter {
         .replaceAll("{workspace}", ws)
     );
     const usesPromptPlaceholder = this.tokens.some((t) => t.includes("{prompt}"));
-    return { cmd: binPath, args, stdin: usesPromptPlaceholder ? null : prompt };
+    return {
+      mode: "tui",
+      cmd: binPath,
+      args,
+      stdin: null,
+      tui: {
+        promptPaste: usesPromptPlaceholder ? null : prompt,
+        bracketedPaste: true,
+        promptDelayS: 1.5,
+        autoTrust: true,
+        idleSeconds: 30,
+        exitSequences: ["\x1b", "/exit\r", "\x03\x03", "\x04"],
+      },
+    };
   }
 }
 
