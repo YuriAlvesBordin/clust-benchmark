@@ -9,7 +9,7 @@ Reproducible comparative results across **ASCII Tetris (Python)**, **Conway's Ga
 
 | Rank | Agent | Orchestrator -> Subagent (Effort) | Runs (N) | Overall Score | Tetris | Conway | Liquid | Wall Median (s) | vs clust Time | Non-Cached+Out | vs clust Non-Cached | Total Tokens (Cache %) | Est. Cost (USD) | vs clust Cost | Branch |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | `antigravity` | `nvidia/nemotron-3-ultra-550b-a55b` (`medium`) | 1 (sequential) | **271/300** (90.3%) | — | — | — | 41.745s (±13.243) | — (no clust baseline) | 604,211 | — (no clust baseline) | 5,312,627 (90.14%) | $0.0000 | — (no clust baseline) | [`antigravity`](../../tree/antigravity) |
 | — | `claude-code` | `nvidia/nemotron-3-ultra-550b-a55b` -> `nvidia/nemotron-3-ultra-550b-a55b` (`medium`) | 1 (sequential) | *Pending CI* | — | — | — | 0s | — (no clust baseline) | 0 | — (no clust baseline) | 0 (0%) | — | — (no clust baseline) | [`claude-code`](../../tree/claude-code) |
-| — | `antigravity` | `nvidia/nemotron-3-ultra-550b-a55b` (`medium`) | 1 (sequential) | *Pending CI* | — | — | — | 41.745s (±13.243) | — (no clust baseline) | 604,211 | — (no clust baseline) | 5,312,627 (90.14%) | $0.0000 | — (no clust baseline) | [`antigravity`](../../tree/antigravity) |
 
 _Updated via `node harness/cli.mjs leaderboard` or the `Update Leaderboard` GitHub Actions workflow._
