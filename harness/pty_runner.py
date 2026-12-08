@@ -40,6 +40,44 @@ SPINNER_RE = re.compile(r"[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒⣾⣽⣻�
 TRUST_RE = re.compile(
     r"(?i)(trust this folder|trust the files in this|do you trust|yes,\s*i trust|enter to confirm|safety check)"
 )
+CURSOR_MOVE_RE = re.compile(r"\x1b\[\d*[GC]")
+TRUST_OPTION_RE = re.compile(r"^\s*(❯)?\s*(?:\d+[.)]\s*)?(\S.*?)\s*$")
+TRUST_AFFIRMATIVE_RE = re.compile(r"(?i)^(yes|trust|allow|proceed|continue|sim)")
+TRUST_NEGATIVE_RE = re.compile(r"(?i)^(no|exit|cancel|quit|decline|deny)")
+
+
+def trust_menu_state(clean_text: str) -> tuple[int, int] | None:
+    """(selected, affirmative) option indexes of the last rendered trust menu, or None if no menu.
+
+    Only the last contiguous option block (ignoring blank lines) is considered, so stacked
+    redraw frames do not confuse the selection.
+    """
+    blocks: list[list[tuple[bool, bool]]] = []
+    cur: list[tuple[bool, bool]] = []
+    for line in clean_text.splitlines():
+        if not line.strip():
+            continue
+        opt = None
+        m = TRUST_OPTION_RE.match(line)
+        if m:
+            text = m.group(2)
+            if TRUST_AFFIRMATIVE_RE.match(text):
+                opt = (bool(m.group(1)), True)
+            elif TRUST_NEGATIVE_RE.match(text):
+                opt = (bool(m.group(1)), False)
+        if opt is not None:
+            cur.append(opt)
+        elif cur:
+            blocks.append(cur)
+            cur = []
+    if cur:
+        blocks.append(cur)
+    menu = next((b for b in reversed(blocks) if any(a for _, a in b)), None)
+    if menu is None:
+        return None
+    selected = next((i for i, (s, _) in enumerate(menu) if s), 0)
+    target = next(i for i, (_, a) in enumerate(menu) if a)
+    return selected, target
 
 
 def strip_ansi(text: str) -> str:
@@ -538,6 +576,17 @@ def build_backend(cmd: str, args: list[str], cwd: str, env: dict[str, str], cols
     return PosixPtyBackend(cmd, args, cwd, merged_env, cols, rows)
 
 
+def read_proxy_state(path: str | None) -> tuple[int, float] | None:
+    """Reads the proxy state file; returns None when absent or not yet readable (keep last value)."""
+    if not path:
+        return None
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return int(data.get("in_flight") or 0), float(data.get("excluded_s") or 0.0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
 def run_tui_session(spec: dict) -> dict:
     cmd = spec["cmd"]
     args = [str(a) for a in spec.get("args", [])]
@@ -557,6 +606,11 @@ def run_tui_session(spec: dict) -> dict:
     workspace_dir = spec.get("workspace_dir") or cwd
     exit_sequences = spec.get("exit_sequences") or ["\x1b", "/exit\r", "\x03\x03", "\x04"]
     transcript_file = spec.get("transcript_file")
+    proxy_state_file = spec.get("proxy_state_file")
+    # Proxy state: {"in_flight": int, "excluded_s": float}. While a generation request is in flight the
+    # agent is never killed (no idle nor timeout), and the deadline is extended by the excluded API time.
+    proxy_in_flight = 0
+    proxy_excluded_s = 0.0
 
     backend = build_backend(cmd, args, cwd, env, cols, rows)
     responder = TerminalQueryResponder(backend.write)
@@ -576,12 +630,21 @@ def run_tui_session(spec: dict) -> dict:
     paste_sent_at: float | None = None
     trust_presses = 0
     last_trust_t = 0.0
+    trust_seen_t: float | None = None
+    trust_navs = 0
+    last_nav_t = 0.0
 
     session_complete_since: float | None = None
     done_file_since: float | None = None
     completion_reason: str | None = None
     timed_out = False
     turn_wall_s: float | None = None
+
+    # Live copy of the agent screen (follow with `tail -f`); rewritten in full at the end.
+    live = None
+    if transcript_file:
+        Path(transcript_file).parent.mkdir(parents=True, exist_ok=True)
+        live = open(transcript_file, "wb", buffering=0)
 
     backend.start()
     try:
@@ -596,6 +659,8 @@ def run_tui_session(spec: dict) -> dict:
             if chunk:
                 pty_bytes += len(chunk)
                 raw_chunks.append(chunk)
+                if live:
+                    live.write(chunk)
                 responder.feed(chunk)
                 if first_render_ms is None:
                     first_render_ms = round((now - t0) * 1000.0, 1)
@@ -607,16 +672,37 @@ def run_tui_session(spec: dict) -> dict:
                     last_meaningful = meaningful
                     last_meaningful_change_t = now
 
-                if auto_trust and trust_presses < 3 and (now - last_trust_t) > 3.5:
-                    tail_clean = strip_ansi(recent_text[-2500:])
-                    if TRUST_RE.search(tail_clean):
-                        try:
-                            backend.write(b"\r")
-                            trust_presses += 1
-                            last_trust_t = now
-                            recent_text = ""
-                        except OSError:
-                            pass
+
+            # Trust prompt: move the ❯ cursor one step at a time and re-check the newest frame,
+            # pressing Enter only when the affirmative option is the selected one.
+            if auto_trust and trust_presses < 3 and recent_text:
+                tail_clean = strip_ansi(CURSOR_MOVE_RE.sub(" ", recent_text[-2500:]))
+                if TRUST_RE.search(tail_clean):
+                    if trust_seen_t is None:
+                        trust_seen_t = now
+                    menu = trust_menu_state(tail_clean)
+                    try:
+                        if menu is None:
+                            # No option menu rendered within 0.5s: legacy Enter-only confirm.
+                            if (now - trust_seen_t) >= 0.5 and (now - last_trust_t) > 3.5:
+                                backend.write(b"\r")
+                                trust_presses += 1
+                                last_trust_t = now
+                                recent_text = ""
+                        else:
+                            selected, target = menu
+                            if selected != target and trust_navs < 8:
+                                if (now - last_nav_t) > 0.8:
+                                    backend.write(b"\x1b[B" if target > selected else b"\x1b[A")
+                                    trust_navs += 1
+                                    last_nav_t = now
+                            elif (now - last_trust_t) > 3.5:
+                                backend.write(b"\r")
+                                trust_presses += 1
+                                last_trust_t = now
+                                recent_text = ""
+                    except OSError:
+                        pass
 
             # Submit pasted prompt once the TUI has rendered and settled
             if prompt_paste is not None and not prompt_submitted and first_render_t is not None:
@@ -644,7 +730,14 @@ def run_tui_session(spec: dict) -> dict:
                     completion_reason = "process_exit"
                 break
 
-            if (now - t0) >= timeout_s:
+            proxy_state = read_proxy_state(proxy_state_file)
+            if proxy_state is not None:
+                proxy_in_flight, proxy_excluded_s = proxy_state
+            if proxy_in_flight > 0:
+                # Pausa a contagem de inatividade enquanto há requisição de API em voo
+                last_meaningful_change_t = now
+
+            if proxy_in_flight == 0 and (now - t0 - proxy_excluded_s) >= timeout_s:
                 timed_out = True
                 completion_reason = "timeout"
                 break
@@ -718,6 +811,8 @@ def run_tui_session(spec: dict) -> dict:
         raw_exit = backend.poll_exit()
     finally:
         backend.close()
+        if live:
+            live.close()
 
     total_wall_s = round(time.monotonic() - t0, 3)
     wall_s = turn_wall_s if turn_wall_s is not None else total_wall_s

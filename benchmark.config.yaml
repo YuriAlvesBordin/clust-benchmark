@@ -1,8 +1,9 @@
 schema_version: "1.0.0"
 provider:
-  name: anthropic
-  upstream: https://api.anthropic.com
-  api_key_env: ANTHROPIC_API_KEY
+  # anthropic | openai | ollama (other names such as nvidia/openrouter are treated as openai)
+  name: openai
+  upstream: https://integrate.api.nvidia.com/v1
+  api_key_env: NVIDIA_API_KEY
   enforce_single_provider: true
 defaults:
   execution_mode: tui
@@ -14,11 +15,16 @@ defaults:
   timeout_seconds: 600
 orchestration:
   enabled: true
-  primary_model: claude-sonnet-5-5
+  primary_model: nvidia/nemotron-3-ultra-550b-a55b
   primary_effort: medium
-  subagent_model: claude-haiku-5-5
+  subagent_model: nvidia/nemotron-3-ultra-550b-a55b
   subagent_effort: medium
 pricing_usd_per_1m:
+  nvidia/nemotron-3-ultra-550b-a55b:
+    input: 0
+    cache_write: 0
+    cache_read: 0
+    output: 0
   claude-sonnet-5-5:
     input: 3.0
     cache_write: 3.75

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Main CLI for clust-benchmark:
- * - Single-provider Anthropic default (claude-sonnet-5-5 + claude-haiku-5-5 @ medium effort)
+ * - Single-provider default: NVIDIA NIM (OpenAI-compatible) with Nemotron primary + subagent @ medium effort
  * - Statistical rigor: repeated trials (default repeats=3), median + IQR/stddev dispersion
  * - Interleaved round-robin multi-agent execution to cancel network/API drift
  * - Non-cached+output token accounting & USD cost modeling
@@ -25,6 +25,9 @@ import { auditSubmission } from "../evaluators/security_guard.mjs";
 
 const HARNESS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HARNESS_DIR, "..");
+const DEFAULT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b";
+const DEFAULT_SUBAGENT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b";
+const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/i;
 const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, "benchmark.config.yaml");
 
 export function loadBenchmarkConfig(configPath = DEFAULT_CONFIG_PATH) {
@@ -32,9 +35,9 @@ export function loadBenchmarkConfig(configPath = DEFAULT_CONFIG_PATH) {
     return {
       schema_version: "1.0.0",
       provider: {
-        name: "anthropic",
-        upstream: "https://api.anthropic.com",
-        api_key_env: "ANTHROPIC_API_KEY",
+        name: "openai",
+        upstream: "https://integrate.api.nvidia.com/v1",
+        api_key_env: "NVIDIA_API_KEY",
         enforce_single_provider: true,
       },
       defaults: {
@@ -47,12 +50,13 @@ export function loadBenchmarkConfig(configPath = DEFAULT_CONFIG_PATH) {
       },
       orchestration: {
         enabled: true,
-        primary_model: "claude-sonnet-5-5",
+        primary_model: DEFAULT_MODEL,
         primary_effort: "medium",
-        subagent_model: "claude-haiku-5-5",
+        subagent_model: DEFAULT_SUBAGENT_MODEL,
         subagent_effort: "medium",
       },
       pricing_usd_per_1m: {
+        [DEFAULT_MODEL]: { input: 0, cache_write: 0, cache_read: 0, output: 0 },
         "claude-sonnet-5-5": { input: 3.0, cache_write: 3.75, cache_read: 0.3, output: 15.0 },
         "claude-haiku-5-5": { input: 1.0, cache_write: 1.25, cache_read: 0.1, output: 5.0 },
       },
@@ -135,8 +139,11 @@ function detectPythonVersion() {
   return null;
 }
 
-function inferUpstreamKind(providerName, url) {
-  if (providerName) return providerName.toLowerCase();
+/** Normalizes provider.name to the proxy upstream protocol. Unknown names (nvidia, openrouter...) => openai. */
+export function inferUpstreamKind(providerName, url) {
+  const p = String(providerName || "").trim().toLowerCase();
+  if (p === "anthropic" || p === "openai" || p === "ollama") return p;
+  if (p) return "openai";
   if (!url) return "anthropic";
   const u = url.toLowerCase();
   if (u.includes("anthropic")) return "anthropic";
@@ -144,7 +151,11 @@ function inferUpstreamKind(providerName, url) {
   return "openai";
 }
 
-function runAgentProcess({ cmd, args, cwd, env, stdinText, timeoutMs }) {
+function uniqueModels(list) {
+  return [...new Set((list || []).filter(Boolean))];
+}
+
+function runAgentProcess({ cmd, args, cwd, env, stdinText, timeoutMs, proxy = null }) {
   return new Promise((resolve) => {
     const t0 = performance.now();
     const child = spawn(cmd, args, {
@@ -159,7 +170,7 @@ function runAgentProcess({ cmd, args, cwd, env, stdinText, timeoutMs }) {
     const errChunks = [];
     let timedOut = false;
 
-    const timer = setTimeout(() => {
+    const kill = () => {
       timedOut = true;
       try {
         child.kill("SIGTERM");
@@ -173,7 +184,21 @@ function runAgentProcess({ cmd, args, cwd, env, stdinText, timeoutMs }) {
       } catch {
         // Ignore
       }
-    }, timeoutMs);
+    };
+    // With a proxy, the deadline is extended by API time and never fires while a request is in flight.
+    const timer = proxy ? null : setTimeout(kill, timeoutMs);
+    const poll = proxy
+      ? setInterval(() => {
+          if (timedOut) return;
+          const { in_flight: inFlight, excluded_s: excludedS } = proxy.apiState();
+          const activeS = (performance.now() - t0) / 1000 - excludedS;
+          if (inFlight === 0 && activeS >= timeoutMs / 1000) kill();
+        }, 500)
+      : null;
+    const clearTimers = () => {
+      clearTimeout(timer);
+      clearInterval(poll);
+    };
 
     child.stdout.on("data", (c) => outChunks.push(c));
     child.stderr.on("data", (c) => errChunks.push(c));
@@ -184,7 +209,7 @@ function runAgentProcess({ cmd, args, cwd, env, stdinText, timeoutMs }) {
     child.stdin.end();
 
     child.on("close", (code) => {
-      clearTimeout(timer);
+      clearTimers();
       const wallS = round((performance.now() - t0) / 1000, 3);
       resolve({
         exitCode: code,
@@ -196,7 +221,7 @@ function runAgentProcess({ cmd, args, cwd, env, stdinText, timeoutMs }) {
     });
 
     child.on("error", (err) => {
-      clearTimeout(timer);
+      clearTimers();
       const wallS = round((performance.now() - t0) / 1000, 3);
       resolve({
         exitCode: -1,
@@ -347,7 +372,9 @@ async function runCohortForModel({
 
   const providerName = opts.provider || cfg.provider?.name || "anthropic";
   const upstreamUrl = opts.upstream || cfg.provider?.upstream || "https://api.anthropic.com";
-  const apiKeyEnv = opts.apiKeyEnv || cfg.provider?.api_key_env || "ANTHROPIC_API_KEY";
+  const apiKeyEnv = opts.apiKeyEnv ?? cfg.provider?.api_key_env ?? "ANTHROPIC_API_KEY";
+  const upstreamKind = inferUpstreamKind(providerName, upstreamUrl);
+  const extraBody = cfg.provider?.extra_body && typeof cfg.provider.extra_body === "object" ? cfg.provider.extra_body : null;
   const baselineAgent = opts.baselineAgent || cfg.defaults?.baseline_agent || "clust";
 
   const cohortId = `${sanitizeBranchSlug(modelSpec.id)}-${effectiveEffort}-${new Date().toISOString().replace(/[:.]/g, "-")}`;
@@ -371,7 +398,14 @@ async function runCohortForModel({
         upstreamUrl,
         apiKey,
         logFile: path.join(outDir, "proxy_usage.jsonl"),
-        enforceEffort: enforceEffortInProxy ? effectiveEffort : null,
+        stateFile: path.join(outDir, "proxy_state.json"),
+        enforceEffort: enforceEffortInProxy && upstreamKind === "anthropic" ? effectiveEffort : null,
+        upstreamKind,
+        modelMap: {
+          primary: modelSpec.id,
+          subagent: subagentModel || modelSpec.id,
+        },
+        extraBody,
       });
       proxyUrl = await proxy.start();
     }
@@ -397,7 +431,7 @@ async function runCohortForModel({
       subagentModel: agentSubModel,
       subagentEffort: agentSubEffort,
       forceProxy: opts.forceProxy,
-      subagentModels: agentSubModel ? [agentSubModel, ...opts.subagentModels.filter((m) => m !== agentSubModel)] : opts.subagentModels,
+      subagentModels: uniqueModels(agentSubModel ? [agentSubModel, ...opts.subagentModels] : opts.subagentModels),
       proxyUrl,
       apiKeyEnv,
       runTmp: agentTmp,
@@ -492,6 +526,7 @@ async function runCohortForModel({
                 ...(inv.tui || {}),
                 workspaceDir: wsDir,
                 transcriptFile: path.join(st.outDir, `pty_${taskDef.id}_t${trial}.log`),
+                proxyStateFile: st.proxy ? path.join(st.outDir, "proxy_state.json") : null,
               },
               runTmp: st.ctx.runTmp,
             })
@@ -502,6 +537,7 @@ async function runCohortForModel({
               env: st.baseEnv,
               stdinText: inv.stdin,
               timeoutMs,
+              proxy: st.proxy,
             });
       const finishedAt = new Date().toISOString();
 
@@ -556,7 +592,11 @@ async function runCohortForModel({
         : typeof parsedTelemetry.api_wait_s === "number"
           ? parsedTelemetry.api_wait_s
           : 0;
-      const speedupX = proc.wallS > 0 && apiWaitS > 0 ? round(apiWaitS / proc.wallS, 3) : 1;
+      // Wall ajustado: tempo de API (união dos intervalos de requisições em voo) não conta no wall do trial.
+      const wallRawS = proc.wallS;
+      const apiTimeExcludedS = proxyData ? proxyData.api_time_s : 0;
+      const wallS = round(Math.max(0, wallRawS - apiTimeExcludedS), 3);
+      const speedupX = wallRawS > 0 && apiWaitS > 0 ? round(apiWaitS / wallRawS, 3) : 1;
 
       const toolCalls = usedProxy
         ? proxyData.tool_calls
@@ -577,14 +617,16 @@ async function runCohortForModel({
       );
 
       const isCompleted = inv.mode === "tui" ? Boolean(proc.completed) : proc.exitCode === 0;
-      const status = proc.timedOut ? "timeout" : isCompleted ? "completed" : "failed";
+      // Proxy ativo sem nenhuma requisição ao modelo e sem arquivos gerados: nada foi feito, não é sucesso.
+      const noActivity = Boolean(proxyData) && !usedProxy && artifacts.file_count === 0;
+      const status = proc.timedOut ? "timeout" : isCompleted && !noActivity ? "completed" : "failed";
 
       const renderInfo =
         typeof proc.firstRenderMs === "number"
           ? ` | render=${proc.firstRenderMs}ms (${proc.completionReason || "done"})`
           : "";
       console.log(
-        `[bench] -> ${st.spec.name}/${taskDef.id} t${trial}: ${status} in ${proc.wallS}s${renderInfo} | billable=${tokens.billable_non_cached_tokens} | total=${tokens.total_tokens} | $${tokens.est_cost_usd ?? "?"} | files=${artifacts.file_count}`
+        `[bench] -> ${st.spec.name}/${taskDef.id} t${trial}: ${status} in ${wallS}s${renderInfo} | billable=${tokens.billable_non_cached_tokens} | total=${tokens.total_tokens} | $${tokens.est_cost_usd ?? "?"} | files=${artifacts.file_count}`
       );
 
       st.trialsByTask.get(taskDef.id).push({
@@ -596,7 +638,9 @@ async function runCohortForModel({
         turns: parsedTelemetry.turns ?? null,
         startedAt,
         finishedAt,
-        wallS: proc.wallS,
+        wallS,
+        wallRawS,
+        apiTimeExcludedS,
         apiWaitS,
         speedupX,
         firstRenderMs: typeof proc.firstRenderMs === "number" ? proc.firstRenderMs : null,
@@ -786,7 +830,7 @@ async function runCohortForModel({
             finished_at: trials[trials.length - 1].finishedAt,
             wall_s: medWall,
             api_wait_s: medApiWait,
-            parallel_speedup_x: medWall > 0 && medApiWait > 0 ? round(medApiWait / medWall, 3) : 1,
+            parallel_speedup_x: computeStats(trials.map((t) => t.speedupX), 3).median ?? 1,
             tui_first_render_ms: firstRenderStats.median,
             tui_pty_bytes: ptyBytesStats.median !== null ? Math.round(ptyBytesStats.median) : null,
           },
@@ -821,6 +865,8 @@ async function runCohortForModel({
             timed_out: t.timedOut,
             turns: t.turns,
             wall_s: t.wallS,
+            wall_raw_s: t.wallRawS,
+            api_time_excluded_s: t.apiTimeExcludedS,
             api_wait_s: t.apiWaitS,
             tui_first_render_ms: t.firstRenderMs,
             tui_pty_bytes: t.ptyBytes,
@@ -947,11 +993,11 @@ async function runCohortForModel({
             primary: modelSpec.id,
             tier: modelSpec.tier || "sonnet",
             effort: effectiveEffort,
-            effort_enforced_by_proxy: Boolean((telemetrySource === "proxy" || telemetrySource === "hybrid") && st.proxy && enforceEffortInProxy && effectiveEffort !== "off"),
+            effort_enforced_by_proxy: Boolean((telemetrySource === "proxy" || telemetrySource === "hybrid") && st.proxy && enforceEffortInProxy && upstreamKind === "anthropic" && effectiveEffort !== "off"),
             orchestrator_enabled: st.orchestratorEnabled,
             subagent_model: st.subagentModel,
             subagent_effort: st.subagentEffort,
-            subagent_models: st.subagentModel ? [st.subagentModel, ...opts.subagentModels.filter((m) => m !== st.subagentModel)] : opts.subagentModels,
+            subagent_models: uniqueModels(st.subagentModel ? [st.subagentModel, ...opts.subagentModels] : opts.subagentModels),
             provider: providerName,
           },
           footprint: {
@@ -1169,8 +1215,32 @@ async function cmdRun(args) {
     }
   }
 
+  // Gateway mode (non-anthropic upstream): the proxy is mandatory and must hold a real key.
+  const gwProviderName = opts.provider || cfgProvider;
+  const gwUpstream = opts.upstream || cfg.provider?.upstream || "";
+  if (inferUpstreamKind(gwProviderName, gwUpstream) !== "anthropic") {
+    if (opts.noProxy) {
+      throw new Error("Modo gateway (provider não-anthropic) exige o proxy: remova --no-proxy.");
+    }
+    let host = "";
+    try {
+      host = new URL(gwUpstream).hostname;
+    } catch {
+      // Invalid upstream URL is reported by the proxy when it starts
+    }
+    const gwKeyEnv = opts.apiKeyEnv ?? cfg.provider?.api_key_env ?? "";
+    if (!LOCAL_HOST_RE.test(host)) {
+      if (!gwKeyEnv) {
+        throw new Error(`Provider "${gwProviderName}" (${gwUpstream}) precisa de provider.api_key_env ou --api-key-env.`);
+      }
+      if (!process.env[gwKeyEnv]) {
+        throw new Error(`Variável de ambiente ${gwKeyEnv} vazia. Exporte a chave antes de rodar (ex.: export ${gwKeyEnv}=...).`);
+      }
+    }
+  }
+
   const agentList = opts.agents?.length ? opts.agents : [opts.agent || "clust"];
-  const defaultPrimary = cfg.orchestration?.primary_model || "claude-sonnet-5-5";
+  const defaultPrimary = cfg.orchestration?.primary_model || DEFAULT_MODEL;
   const defaultEffort = cfg.orchestration?.primary_effort || cfg.defaults?.effort || "medium";
   let selectedModels;
   if (opts.model) {
@@ -1280,7 +1350,7 @@ async function main() {
     console.log(`clust-benchmark CLI
 
 Commands:
-  run         --agents <a,b,c> [--models claude-sonnet-5-5,claude-haiku-5-5] [--effort medium] [--repeats 3] [--interleaved] [--publish] [--push]
+  run         --agents <a,b,c> [--model nvidia/nemotron-3-ultra-550b-a55b] [--subagent-model <id>] [--provider openai|anthropic|ollama] [--upstream <url>] [--api-key-env NVIDIA_API_KEY] [--allow-non-default-provider] [--effort medium] [--repeats 3] [--interleaved] [--publish] [--push]
   publish     --run-dir <dir> [--branch <agent/...>] [--push]
   leaderboard [--dir <dir>] [--baseline clust] [--sort-by score|cost|billable_tokens|time] [--out-md LEADERBOARD.md] [--out-yaml leaderboard.yaml]
   guard       --dir <dir> [--yaml <file>] [--verify-hashes] [--no-strict-layout]

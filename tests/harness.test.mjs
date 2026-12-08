@@ -43,9 +43,12 @@ test("yaml roundtrip handles nested objects, lists, multiline strings, timestamp
   assert.deepEqual(parsed, obj);
 });
 
-test("benchmark.config.yaml defaults to Anthropic Sonnet orchestrating Haiku at medium effort, repeats=3", () => {
+test("benchmark.config.yaml defaults to NVIDIA NIM (openai) with Nemotron primary and subagent at medium effort, repeats=3", () => {
   const cfg = loadBenchmarkConfig();
-  assert.equal(cfg.provider.name, "anthropic");
+  const NEMO = "nvidia/nemotron-3-ultra-550b-a55b";
+  assert.equal(cfg.provider.name, "openai");
+  assert.equal(cfg.provider.upstream, "https://integrate.api.nvidia.com/v1");
+  assert.equal(cfg.provider.api_key_env, "NVIDIA_API_KEY");
   assert.equal(cfg.provider.enforce_single_provider, true);
   assert.equal(cfg.defaults.effort, "medium");
   assert.equal(cfg.defaults.enforce_effort_in_proxy, true);
@@ -53,10 +56,11 @@ test("benchmark.config.yaml defaults to Anthropic Sonnet orchestrating Haiku at 
   assert.equal(cfg.defaults.interleaved, true);
   assert.equal(cfg.defaults.baseline_agent, "clust");
   assert.equal(cfg.orchestration.enabled, true);
-  assert.equal(cfg.orchestration.primary_model, "claude-sonnet-5-5");
+  assert.equal(cfg.orchestration.primary_model, NEMO);
   assert.equal(cfg.orchestration.primary_effort, "medium");
-  assert.equal(cfg.orchestration.subagent_model, "claude-haiku-5-5");
+  assert.equal(cfg.orchestration.subagent_model, NEMO);
   assert.equal(cfg.orchestration.subagent_effort, "medium");
+  assert.equal(cfg.pricing_usd_per_1m[NEMO].output, 0);
   assert.equal(cfg.pricing_usd_per_1m["claude-sonnet-5-5"].output, 15.0);
   assert.equal(cfg.pricing_usd_per_1m["claude-haiku-5-5"].output, 5.0);
 });
@@ -179,6 +183,7 @@ test("computeStats and estimateCostUsd compute accurate dispersion and USD cost"
 test("ClaudeCodeAdapter configures TUI Stop hook, subagent Haiku env, --effort flag, and multi-model usage parsing", () => {
   const adapter = new ClaudeCodeAdapter();
   const env = adapter.prepareAgent({
+    upstreamKind: "anthropic",
     model: "claude-sonnet-5-5",
     subagentModel: "claude-haiku-5-5",
     effort: "medium",

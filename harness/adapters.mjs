@@ -109,6 +109,40 @@ function buildTokenBreakdown({ input = 0, cacheCreate = 0, cacheRead = 0, output
   };
 }
 
+/**
+ * Gateway mode: the upstream is not Anthropic, so agents talk to the local proxy
+ * with a fake key and the proxy injects the real one. The real key never reaches the agent env.
+ */
+export function isGatewayMode(ctx) {
+  return ctx.upstreamKind !== "anthropic";
+}
+
+export const GATEWAY_FAKE_KEY = "bench-local";
+
+function scrubRealKey(env, ctx) {
+  if (ctx.apiKeyEnv) delete env[ctx.apiKeyEnv];
+  return env;
+}
+
+/** Anthropic-speaking agents (claude-code, hermes) in gateway mode. */
+function anthropicGatewayEnv(env, ctx, { fakeApiKeyVar = false } = {}) {
+  if (!ctx.proxyUrl) throw new Error("Gateway mode (non-anthropic upstream) requires the telemetry proxy; remove --no-proxy.");
+  scrubRealKey(env, ctx);
+  const sub = ctx.subagentModel || ctx.model;
+  env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+  env.ANTHROPIC_AUTH_TOKEN = GATEWAY_FAKE_KEY;
+  // Gateway runs may wait a long time on retried upstream calls: no client-side API timeout.
+  env.API_TIMEOUT_MS = "86400000";
+  if (fakeApiKeyVar) env.ANTHROPIC_API_KEY = GATEWAY_FAKE_KEY;
+  else delete env.ANTHROPIC_API_KEY;
+  env.ANTHROPIC_MODEL = ctx.model;
+  env.ANTHROPIC_DEFAULT_OPUS_MODEL = ctx.model;
+  env.ANTHROPIC_DEFAULT_SONNET_MODEL = ctx.model;
+  env.ANTHROPIC_DEFAULT_HAIKU_MODEL = sub;
+  env.CLAUDE_CODE_SUBAGENT_MODEL = sub;
+  return env;
+}
+
 class BaseAdapter {
   constructor(name, binaryHint) {
     this.name = name;
@@ -172,15 +206,18 @@ export class ClustAdapter extends BaseAdapter {
       spawnSync(binPath, ["config", "model.api_base", apiBase], { env, stdio: "pipe" });
       spawnSync(binPath, ["config", "model.default", ctx.model], { env, stdio: "pipe" });
     } else {
-      const base = ctx.proxyUrl || ctx.upstreamUrl;
+      // Gateway: OpenAI-compatible base served by the local proxy, fake key only.
+      env.BENCH_API_KEY = GATEWAY_FAKE_KEY;
+      scrubRealKey(env, ctx);
+      const base = `${ctx.proxyUrl}/v1`;
       spawnSync(
         binPath,
-        ["provider", "add", "bench", base, "--key-env", ctx.apiKeyEnv, "--no-discover"],
+        ["provider", "add", "bench", base, "--key-env", "BENCH_API_KEY", "--no-discover"],
         { env, stdio: "pipe" }
       );
       const models = [ctx.model, ...(ctx.subagentModels || [])].filter(Boolean);
       for (const m of [...new Set(models)]) {
-        spawnSync(binPath, ["model", "add", `bench:${m}`, "--free", "--tool-calls", "native"], {
+        spawnSync(binPath, ["model", "add", `bench:${m}`, "--free", "--tool-calls", "native", "--context", "1000000"], {
           env,
           stdio: "pipe",
         });
@@ -195,7 +232,8 @@ export class ClustAdapter extends BaseAdapter {
       { env, stdio: "pipe" }
     );
     if (ctx.subagentModel) {
-      spawnSync(binPath, ["config", "routing.default_subagent_model", ctx.subagentModel], {
+      const subRef = isAnthropic ? ctx.subagentModel : `bench:${ctx.subagentModel}`;
+      spawnSync(binPath, ["config", "routing.default_subagent_model", subRef], {
         env,
         stdio: "pipe",
       });
@@ -387,9 +425,14 @@ export class ClustAdapter extends BaseAdapter {
   }
 }
 
-export function locateClaudeSessionFiles(sessionId) {
+/** CLAUDE_CONFIG_DIR temporário por trial (gateway mode): isola CLAUDE.md, plugins e MCPs do usuário. */
+export function claudeIsolatedConfigDir(ctx) {
+  return path.join(ctx.runTmp || os.tmpdir(), "claude_config");
+}
+
+export function locateClaudeSessionFiles(sessionId, cfgDirOverride) {
   if (!sessionId) return [];
-  const cfgDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  const cfgDir = cfgDirOverride || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
   const projectsDir = path.join(cfgDir, "projects");
   if (!fs.existsSync(projectsDir)) return [];
   const found = [];
@@ -562,6 +605,25 @@ export class ClaudeCodeAdapter extends BaseAdapter {
   prepareAgent(ctx) {
     const env = { ...process.env };
     const hasApiKey = Boolean(ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]);
+    if (isGatewayMode(ctx)) {
+      for (const k of Object.keys(env)) {
+        if (k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_")) delete env[k];
+      }
+      const cfgDir = claudeIsolatedConfigDir(ctx);
+      fs.mkdirSync(cfgDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(cfgDir, ".claude.json"),
+        JSON.stringify({ hasCompletedOnboarding: true, theme: "dark", bypassPermissionsModeAccepted: true }, null, 2),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(cfgDir, "settings.json"),
+        JSON.stringify({ skipDangerousModePermissionPrompt: true }, null, 2),
+        "utf8"
+      );
+      env.CLAUDE_CONFIG_DIR = cfgDir;
+      return anthropicGatewayEnv(env, ctx);
+    }
     // Only route through local HTTP proxy when API key is used (or forced),
     // because claude.ai OAuth rejects local plain-HTTP ANTHROPIC_BASE_URL.
     if (ctx.proxyUrl && (hasApiKey || ctx.forceProxy)) {
@@ -643,14 +705,20 @@ export class ClaudeCodeAdapter extends BaseAdapter {
         idleSeconds: 45,
         exitSequences: ["\x1b", "/exit\r", "\x03\x03"],
       },
-      meta: { sessionId, doneFile, hookSettingsPath, stopScriptPath },
+      meta: {
+        sessionId,
+        doneFile,
+        hookSettingsPath,
+        stopScriptPath,
+        configDir: isGatewayMode(ctx) ? claudeIsolatedConfigDir(ctx) : undefined,
+      },
     };
   }
 
   collectTelemetry({ inv, stdout, stderr }) {
     const sessionId = inv?.meta?.sessionId;
     if (sessionId) {
-      const files = locateClaudeSessionFiles(sessionId);
+      const files = locateClaudeSessionFiles(sessionId, inv?.meta?.configDir);
       if (files.length > 0) {
         const parsed = parseClaudeSessionTranscripts(files);
         if (parsed && parsed.tokens) return parsed;
@@ -737,6 +805,7 @@ export class HermesAdapter extends BaseAdapter {
 
   prepareAgent(ctx) {
     const env = { ...process.env };
+    if (isGatewayMode(ctx)) return anthropicGatewayEnv(env, ctx, { fakeApiKeyVar: true });
     const hasApiKey = Boolean(ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]);
     if (ctx.proxyUrl && (hasApiKey || ctx.forceProxy)) {
       env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
@@ -765,7 +834,7 @@ export class HermesAdapter extends BaseAdapter {
       "--model",
       ctx.model,
       "--provider",
-      ctx.provider || "anthropic",
+      isGatewayMode(ctx) ? "anthropic" : ctx.provider || "anthropic",
       "--yolo",
       "--safe-mode",
       "--in",
@@ -829,23 +898,42 @@ export class HermesAdapter extends BaseAdapter {
  * + effort `medium` -> `claude-sonnet-5-5-medium` as listed by `agy models`.
  * Permission flags can be overridden via AGY_BENCH_PERMISSION_FLAGS.
  */
+/** Ctx sem upstreamKind (chamadas diretas) é tratado como modo anthropic, sem gateway. */
+const agyGateway = (ctx) => ctx.upstreamKind !== undefined && isGatewayMode(ctx);
+
 export class AntigravityAdapter extends BaseAdapter {
   constructor() {
     super("antigravity", "agy");
     this.supportsOrchestrator = false;
   }
 
-  prepareAgent(_ctx) {
-    return { ...process.env };
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    if (!agyGateway(ctx)) return env;
+    // Gateway: agy speaks the Gemini protocol (modelProvider "gemini", GOOGLE_GEMINI_BASE_URL).
+    if (!ctx.proxyUrl) throw new Error("Gateway mode (non-anthropic upstream) requires the telemetry proxy; remove --no-proxy.");
+    scrubRealKey(env, ctx);
+    // Isolated HOME so the user's real ~/.gemini/antigravity-cli/settings.json is never touched.
+    const home = path.join(ctx.runTmp || os.tmpdir(), "agy_home");
+    const cfgDir = path.join(home, ".gemini", "antigravity-cli");
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.writeFileSync(path.join(cfgDir, "settings.json"), JSON.stringify({ modelProvider: "gemini" }, null, 2));
+    env.HOME = home;
+    env.USERPROFILE = home;
+    env.GEMINI_API_KEY = GATEWAY_FAKE_KEY;
+    env.GOOGLE_GEMINI_BASE_URL = ctx.proxyUrl;
+    return env;
   }
 
   buildInvocation({ binPath, prompt, ctx }) {
+    const gateway = agyGateway(ctx);
     const permissionFlags = (process.env.AGY_BENCH_PERMISSION_FLAGS || "--dangerously-skip-permissions")
       .split(/\s+/)
       .filter(Boolean);
-    const effort = ctx.effort && ctx.effort !== "off" && ctx.effort !== "default" ? ctx.effort : null;
+    const effort = !gateway && ctx.effort && ctx.effort !== "off" && ctx.effort !== "default" ? ctx.effort : null;
     let modelId = ctx.model;
     if (
+      !gateway &&
       modelId &&
       effort &&
       ["low", "medium", "high"].includes(effort) &&
@@ -920,7 +1008,14 @@ export class OpenCodeAdapter extends BaseAdapter {
   prepareAgent(ctx) {
     const env = { ...process.env };
     const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
-    const baseURL = ctx.proxyUrl || ctx.upstreamUrl || (isAnthropic ? "https://api.anthropic.com" : "");
+    const gateway = isGatewayMode(ctx);
+    let baseURL = ctx.proxyUrl || ctx.upstreamUrl || (isAnthropic ? "https://api.anthropic.com" : "");
+    if (gateway) {
+      if (!ctx.proxyUrl) throw new Error("Gateway mode (non-anthropic upstream) requires the telemetry proxy; remove --no-proxy.");
+      baseURL = `${ctx.proxyUrl}/v1`;
+      env.BENCH_API_KEY = GATEWAY_FAKE_KEY;
+      scrubRealKey(env, ctx);
+    }
     if (!baseURL) return env;
     const cfgDir = path.join(ctx.runTmp, "opencode_cfg");
     fs.mkdirSync(cfgDir, { recursive: true });
@@ -931,11 +1026,21 @@ export class OpenCodeAdapter extends BaseAdapter {
         bench: {
           npm: isAnthropic ? "@ai-sdk/anthropic" : "@ai-sdk/openai-compatible",
           name: "bench",
-          options: { baseURL, apiKey: `{env:${ctx.apiKeyEnv}}` },
-          models: {
-            [ctx.model]: { name: ctx.model },
-            ...(ctx.subagentModel ? { [ctx.subagentModel]: { name: ctx.subagentModel } } : {}),
+          // Gateway: no client-side timeout (retries are unbounded in the proxy) and a 1M context window.
+          options: {
+            baseURL,
+            apiKey: `{env:${gateway ? "BENCH_API_KEY" : ctx.apiKeyEnv}}`,
+            ...(gateway ? { timeout: false } : {}),
           },
+          models: Object.fromEntries(
+            [ctx.model, ctx.subagentModel]
+              .filter(Boolean)
+              .filter((m, i, arr) => arr.indexOf(m) === i)
+              .map((m) => [
+                m,
+                { name: m, ...(gateway ? { limit: { context: 1000000, output: 32768 } } : {}) },
+              ])
+          ),
         },
       },
     };
@@ -973,18 +1078,19 @@ export class GooseAdapter extends BaseAdapter {
   prepareAgent(ctx) {
     const env = { ...process.env };
     const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
-    if (isAnthropic) {
+    if (isAnthropic && !isGatewayMode(ctx)) {
       env.GOOSE_PROVIDER = "anthropic";
       if (ctx.proxyUrl) env.ANTHROPIC_HOST = ctx.proxyUrl;
       if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
         env.ANTHROPIC_API_KEY = process.env[ctx.apiKeyEnv];
       }
     } else {
+      // Gateway (OpenAI-compatible): OPENAI_HOST has no /v1, fake key only.
+      if (!ctx.proxyUrl) throw new Error("Gateway mode (non-anthropic upstream) requires the telemetry proxy; remove --no-proxy.");
+      scrubRealKey(env, ctx);
       env.GOOSE_PROVIDER = "openai";
-      if (ctx.proxyUrl) env.OPENAI_HOST = ctx.proxyUrl;
-      if (ctx.apiKeyEnv && process.env[ctx.apiKeyEnv]) {
-        env.OPENAI_API_KEY = process.env[ctx.apiKeyEnv];
-      }
+      env.OPENAI_HOST = ctx.proxyUrl;
+      env.OPENAI_API_KEY = GATEWAY_FAKE_KEY;
     }
     env.GOOSE_MODEL = ctx.model;
     env.GOOSE_DISABLE_KEYRING = "1";
@@ -993,7 +1099,7 @@ export class GooseAdapter extends BaseAdapter {
 
   buildInvocation({ binPath, prompt, ctx }) {
     const isAnthropic = ctx.provider === "anthropic" || ctx.upstreamKind === "anthropic";
-    const provider = ctx.provider || (isAnthropic ? "anthropic" : "openai");
+    const provider = isGatewayMode(ctx) ? "openai" : ctx.provider || (isAnthropic ? "anthropic" : "openai");
     const sessionName = `bench-${crypto.randomBytes(4).toString("hex")}`;
     return {
       mode: "tui",
@@ -1024,6 +1130,16 @@ export class CustomAdapter extends BaseAdapter {
 
   prepareAgent(ctx) {
     const env = { ...process.env };
+    if (isGatewayMode(ctx)) {
+      if (!ctx.proxyUrl) throw new Error("Gateway mode (non-anthropic upstream) requires the telemetry proxy; remove --no-proxy.");
+      scrubRealKey(env, ctx);
+      env.OPENAI_BASE_URL = `${ctx.proxyUrl}/v1`;
+      env.OPENAI_API_BASE = `${ctx.proxyUrl}/v1`;
+      env.ANTHROPIC_BASE_URL = ctx.proxyUrl;
+      env.OPENAI_API_KEY = GATEWAY_FAKE_KEY;
+      env.ANTHROPIC_API_KEY = GATEWAY_FAKE_KEY;
+      return env;
+    }
     if (ctx.proxyUrl) {
       env.OPENAI_BASE_URL = ctx.proxyUrl;
       env.OPENAI_API_BASE = ctx.proxyUrl;

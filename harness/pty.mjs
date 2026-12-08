@@ -114,6 +114,7 @@ export function runAgentInPty({
     workspace_dir: tuiConfig.workspaceDir ?? cwd,
     exit_sequences: tuiConfig.exitSequences ?? ["\x1b", "/exit\r", "\x03\x03", "\x04"],
     transcript_file: tuiConfig.transcriptFile ?? null,
+    proxy_state_file: tuiConfig.proxyStateFile ?? null,
   };
   fs.writeFileSync(specPath, JSON.stringify(spec, null, 2), "utf8");
 
@@ -131,13 +132,16 @@ export function runAgentInPty({
     child.stdout.on("data", (c) => outChunks.push(c));
     child.stderr.on("data", (c) => errChunks.push(c));
 
-    const killTimer = setTimeout(() => {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Ignore
-      }
-    }, timeoutMs + 15000);
+    // With a proxy, the runner owns the deadline (it defers it while API requests are in flight).
+    const killTimer = tuiConfig.proxyStateFile
+      ? null
+      : setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Ignore
+          }
+        }, timeoutMs + 15000);
 
     child.on("error", (err) => {
       clearTimeout(killTimer);

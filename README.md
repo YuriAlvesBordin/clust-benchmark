@@ -8,14 +8,15 @@ Public, reproducible comparative benchmark suite and automated GitHub Actions CI
 
 ## Default Benchmark Standard & Statistical Rigor (`benchmark.config.yaml`)
 
-By default, every agent runs on a single provider (**Anthropic**) with **Claude Sonnet orchestrating Claude Haiku subagents**, both at **`medium` reasoning effort**:
+By default, every agent runs on a single provider (**NVIDIA NIM**, OpenAI-compatible) using **`nvidia/nemotron-3-ultra-550b-a55b`** as both orchestrator and subagent, at **`medium` reasoning effort**. The model is neutral across agents: the telemetry proxy translates each agent's protocol (Anthropic Messages or OpenAI Chat) to the upstream one.
 
 | Setting | Default Value | Configurable Via |
 |---|---|---|
-| Provider | `anthropic` (`https://api.anthropic.com`, single-provider enforced) | `benchmark.config.yaml` or `--provider` + `--allow-non-default-provider` |
-| Orchestrator Model | `claude-sonnet-5-5` (`effort: medium`) | `benchmark.config.yaml` or `--model` / `--effort` |
-| Subagent Model | `claude-haiku-5-5` (`effort: medium`, except `antigravity` which runs Sonnet-only) | `benchmark.config.yaml` or `--subagent-model` / `--subagent-effort` / `--no-orchestrator` |
-| Effort Enforcement | `medium` via CLI flags + Anthropic `output_config.effort` in proxy | `--enforce-effort` / `--no-enforce-effort` |
+| Provider | `openai` (`https://integrate.api.nvidia.com/v1`, key from `NVIDIA_API_KEY`, single-provider enforced). Also accepts `anthropic` or `ollama` | `benchmark.config.yaml` or `--provider` / `--upstream` / `--api-key-env` + `--allow-non-default-provider` |
+| Orchestrator Model | `nvidia/nemotron-3-ultra-550b-a55b` (`effort: medium`) | `benchmark.config.yaml` or `--model` / `--effort` |
+| Subagent Model | `nvidia/nemotron-3-ultra-550b-a55b` (`effort: medium`; same ID as primary, so reports and pricing list it once) | `benchmark.config.yaml` or `--subagent-model` / `--subagent-effort` / `--no-orchestrator` |
+| Pricing | `0` USD for Nemotron (free tier); Claude prices kept in the table for `anthropic` runs | `pricing_usd_per_1m` in `benchmark.config.yaml` or `--prices` |
+| Effort Enforcement | `medium` via CLI flags + Anthropic `output_config.effort` in proxy (only when the upstream is `anthropic`; otherwise `effort_enforced_by_proxy` is `false`) | `--enforce-effort` / `--no-enforce-effort` |
 | Execution Mode | **Real interactive TUI** inside ConPTY/PTY (no headless `-p`/`--oneshot`/`run` flags), measuring TUI first-render latency & PTY output | `execution_mode: tui` in `benchmark.config.yaml` |
 | Repeated Trials | `3` trials per task (`median`, `mean`, `stddev`, `iqr`, `p25`, `p75`, `min`, `max`) | `--repeats <N>` |
 | Execution Schedule | `interleaved` round-robin across agents per `(trial, task)` to cancel API/network drift | `--interleaved` / `--no-interleaved` |
@@ -51,25 +52,55 @@ See [`LEADERBOARD.md`](LEADERBOARD.md) for live CI-verified results and Clust-re
 
 ## Quick Start
 
-### 1. Run an Interleaved 3-Trial Comparative Benchmark (Sonnet -> Haiku @ Medium)
+### 0. Prerequisites
+
+```bash
+export NVIDIA_API_KEY=nvapi-...   # real key; it stays in the proxy and never reaches agent envs
+```
+
+The NVIDIA free tier has rate limits. The proxy retries `408`/`429`/`5xx` and network errors indefinitely (exponential backoff capped at 60s, honoring `Retry-After`) until the client disconnects; `400`/`401`/`403`/`404`/`413` are passed through at once. Retry waits are reported as `retry_wait_ms`.
+
+Wall time excludes API time: `wall_s` is the trial's raw wall clock minus the union of intervals with a generation request in flight (retries included), kept as `wall_raw_s` and `api_time_excluded_s`. The TUI runner never kills an agent while a request is in flight.
+
+### 1. Run an Interleaved 3-Trial Comparative Benchmark (Nemotron @ Medium)
 
 ```bash
 node harness/cli.mjs run \
-  --agents clust,claude-code,antigravity,hermes,opencode,goose \
+  --agents clust,claude-code,opencode,goose,hermes \
   --repeats 3 \
   --interleaved \
   --publish \
   --push
 ```
 
-### 2. Run a Single Agent on the Default Anthropic Orchestrated Setup
+`antigravity` (`agy`) speaks the Google Gemini protocol. With an OpenAI/Ollama upstream, the proxy serves the Gemini `generateContent` routes and the adapter points agy at it (`modelProvider: "gemini"` in a temporary HOME's `~/.gemini/antigravity-cli/settings.json`, plus `GOOGLE_GEMINI_BASE_URL`; agy CLI >= 1.1.13). Supported via the Gemini protocol; a smoke test with the real binary passed (agy 1.5.26, fake local upstream, no login). With `--provider anthropic` it still goes direct to Anthropic.
+
+### 2. Alternative Upstreams
+
+```bash
+# Local Ollama (OpenAI-compatible /v1, no key required)
+node harness/cli.mjs run --agent clust --provider ollama --upstream http://127.0.0.1:11434 \
+  --model qwen3:8b --subagent-model qwen3:4b --allow-non-default-provider
+
+# Anthropic (Claude), e.g. for antigravity
+export ANTHROPIC_API_KEY=sk-ant-...
+node harness/cli.mjs run --agent antigravity --provider anthropic --upstream https://api.anthropic.com \
+  --api-key-env ANTHROPIC_API_KEY --model claude-sonnet-5-5 --subagent-model claude-haiku-5-5 \
+  --allow-non-default-provider --publish --push
+```
+
+Notes:
+- `--no-proxy` is rejected in gateway mode (any non-`anthropic` upstream), because all agents must reach the telemetry proxy.
+- If the key env for a non-local upstream is empty, the run stops before starting.
+
+### 3. Run a Single Agent on the Default Setup
 
 ```bash
 node harness/cli.mjs run --agent clust --repeats 3 --publish --push
 node harness/cli.mjs run --agent claude-code --repeats 3 --publish --push
 ```
 
-### 3. Regenerate Leaderboard (With `% vs Clust` Deltas)
+### 4. Regenerate Leaderboard (With `% vs Clust` Deltas)
 
 ```bash
 node harness/cli.mjs leaderboard --baseline clust
