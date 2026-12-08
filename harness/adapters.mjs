@@ -918,6 +918,12 @@ export class AntigravityAdapter extends BaseAdapter {
     const cfgDir = path.join(home, ".gemini", "antigravity-cli");
     fs.mkdirSync(cfgDir, { recursive: true });
     fs.writeFileSync(path.join(cfgDir, "settings.json"), JSON.stringify({ modelProvider: "gemini" }, null, 2));
+    // Seed completed onboarding (color scheme + data-sharing consent declined) so agy shows no first-run screens.
+    fs.mkdirSync(path.join(cfgDir, "cache"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cfgDir, "cache", "onboarding.json"),
+      JSON.stringify({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: false, onboardingComplete: true }, null, 2),
+    );
     env.HOME = home;
     env.USERPROFILE = home;
     env.GEMINI_API_KEY = GATEWAY_FAKE_KEY;
@@ -925,7 +931,7 @@ export class AntigravityAdapter extends BaseAdapter {
     return env;
   }
 
-  buildInvocation({ binPath, prompt, ctx }) {
+  buildInvocation({ binPath, prompt, ws, ctx }) {
     const gateway = agyGateway(ctx);
     const permissionFlags = (process.env.AGY_BENCH_PERMISSION_FLAGS || "--dangerously-skip-permissions")
       .split(/\s+/)
@@ -947,6 +953,8 @@ export class AntigravityAdapter extends BaseAdapter {
     const args = ["--prompt-interactive", prompt, "--model", modelId];
     if (effort) args.push("--effort", effort);
     args.push("--log-file", logFile, ...permissionFlags);
+    // Gateway: without --add-dir agy reports "no active workspace" and writes to its scratch dir.
+    if (gateway && ws) args.push("--add-dir", ws);
     return {
       mode: "tui",
       cmd: binPath,
