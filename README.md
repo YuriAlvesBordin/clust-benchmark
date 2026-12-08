@@ -1,14 +1,14 @@
 # Clust Benchmark
 
-Public, reproducible comparative benchmark suite and automated GitHub Actions CI grading pipeline for evaluating **Clust** alongside competing AI coding agents on a standardized **single-provider Anthropic orchestrated baseline**.
+Public, reproducible comparative benchmark suite and automated GitHub Actions CI grading pipeline for evaluating **Clust** alongside competing AI coding agents on a standardized **single-provider NVIDIA NIM orchestrated baseline** (Nemotron, OpenAI-compatible).
 
-## Supported Agents (6 Built-in Adapters + Custom)
+## Supported Agents (7 Built-in Adapters + Custom)
 
-`clust`, `claude-code`, `antigravity` (`agy`), `hermes`, `opencode`, `goose`, plus `--custom-cmd` for any external CLI agent.
+`clust`, `claude-code`, `antigravity` (`agy`), `hermes`, `opencode`, `goose`, `codex` (gateway mode only, OpenAI Responses via proxy), plus `--custom-cmd` for any external CLI agent.
 
 ## Default Benchmark Standard & Statistical Rigor (`benchmark.config.yaml`)
 
-By default, every agent runs on a single provider (**NVIDIA NIM**, OpenAI-compatible) using **`nvidia/nemotron-3-ultra-550b-a55b`** as both orchestrator and subagent, at **`medium` reasoning effort**. The model is neutral across agents: the telemetry proxy translates each agent's protocol (Anthropic Messages or OpenAI Chat) to the upstream one.
+By default, every agent runs on a single provider (**NVIDIA NIM**, OpenAI-compatible) using **`nvidia/nemotron-3-ultra-550b-a55b`** as both orchestrator and subagent, at **`medium` reasoning effort**. The model is neutral across agents: the telemetry proxy translates each agent's protocol (Anthropic Messages, OpenAI Chat or Responses, Gemini `generateContent`) to the upstream one.
 
 | Setting | Default Value | Configurable Via |
 |---|---|---|

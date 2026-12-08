@@ -33,6 +33,12 @@ import {
   openAIResponseToGemini,
   parseGeminiPath,
 } from "./gemini_translate.mjs";
+import {
+  ResponsesStreamFromChat,
+  chatResponseToResponses,
+  customToolNames,
+  responsesRequestToChat,
+} from "./responses_translate.mjs";
 
 const NUMBERED_LINE_RE = /^\s*\d+\s*[|\t:]/;
 const EXIT_NZ_RE = /(?:exit(?:ed)?(?:\s+with)?(?:\s+(?:code|status))?|returncode)\s*[:=\s]+\s*[1-9]\d*/i;
@@ -640,8 +646,8 @@ export class TelemetryProxy {
     }
     const reqModel = typeof reqJson?.model === "string" ? reqJson.model : "unknown";
 
-    if (clientKind === "openai_responses") {
-      return sendClientError(res, "openai", 400, "OpenAI Responses API não é traduzida pelo proxy; use /v1/chat/completions.");
+    if (clientKind === "openai_responses" && isAnthropicUpstream) {
+      return sendClientError(res, "openai", 400, "OpenAI Responses API só é traduzida para upstream openai/ollama (não anthropic).");
     }
     if (clientKind === "ollama" && !isAnthropicUpstream) {
       return sendClientError(res, "openai", 400, "Ollama nativo não é traduzido pelo proxy; use /v1/chat/completions.");
@@ -658,14 +664,15 @@ export class TelemetryProxy {
     if (reqJson) {
       const seen = this.seenToolOutcomesByTask.get(taskId) || new Map();
       this.seenToolOutcomesByTask.set(taskId, seen);
-      for (const outcome of extractToolOutcomesFromRequest(reqJson)) {
+      const outcomeSrc = clientKind === "openai_responses" ? responsesRequestToChat(reqJson) : reqJson;
+      for (const outcome of extractToolOutcomesFromRequest(outcomeSrc)) {
         if (!seen.has(outcome.id)) seen.set(outcome.id, outcome);
       }
     }
 
     const translateWanted = isAnthropicUpstream
       ? clientKind === "openai_chat"
-      : clientKind === "anthropic" || clientKind === "gemini";
+      : clientKind === "anthropic" || clientKind === "gemini" || clientKind === "openai_responses";
     const translate = translateWanted && method === "POST" && reqJson !== null;
     const record = (clientKind !== "models" && clientKind !== "gemini_models") || isAnthropicUpstream;
     // Generation requests count as "API time" from arrival until the response ends (or the client leaves).
@@ -697,6 +704,7 @@ export class TelemetryProxy {
     if (reqJson && method === "POST") {
       if (translate) {
         if (clientKind === "gemini") sendJson = { ...reqJson };
+        else if (clientKind === "openai_responses") sendJson = responsesRequestToChat(reqJson);
         else sendJson = isAnthropicUpstream ? openAIToAnthropicRequest(reqJson) : anthropicToOpenAIRequest(reqJson);
         modified = true;
       } else {
@@ -757,6 +765,7 @@ export class TelemetryProxy {
       reqModel,
       clientEffort,
       effectiveEffort,
+      customNames: clientKind === "openai_responses" ? customToolNames(reqJson?.tools) : new Set(),
       record,
       gemini: geminiRoute
         ? {
@@ -920,6 +929,7 @@ export class TelemetryProxy {
     }
 
     const clientFormat = c.clientKind === "anthropic" ? "anthropic" : "openai";
+    const responsesClient = c.clientKind === "openai_responses";
 
     if (status >= 400) {
       const buf = await readAll(up);
@@ -975,9 +985,11 @@ export class TelemetryProxy {
     if (isSse) {
       res.writeHead(status, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       const tr =
-        this.upstreamKind === "anthropic"
-          ? new AnthropicToOpenAIStream({ model: c.reqModel })
-          : new OpenAIToAnthropicStream({ model: c.reqModel });
+        responsesClient
+          ? new ResponsesStreamFromChat({ model: c.reqModel, customNames: c.customNames })
+          : this.upstreamKind === "anthropic"
+            ? new AnthropicToOpenAIStream({ model: c.reqModel })
+            : new OpenAIToAnthropicStream({ model: c.reqModel });
       const decoder = new StringDecoder("utf8");
       up.on("data", (chunk) => {
         markFirst();
@@ -1001,6 +1013,7 @@ export class TelemetryProxy {
     try {
       const parsed = JSON.parse(buf.toString("utf8"));
       if (c.gemini) translated = openAIResponseToGemini(parsed, c.reqModel);
+      else if (responsesClient) translated = chatResponseToResponses(parsed, { model: c.reqModel, customNames: c.customNames });
       else
         translated =
           this.upstreamKind === "anthropic"
@@ -1009,6 +1022,12 @@ export class TelemetryProxy {
     } catch {
       res.writeHead(status, upHeaders);
       res.end(buf);
+      finish();
+      return;
+    }
+    if (responsesClient) {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(translated));
       finish();
       return;
     }

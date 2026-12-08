@@ -1,8 +1,8 @@
 /**
  * Pluggable agent adapters for running Clust and competing CLI coding agents
  * strictly in their real interactive TUI mode over ConPTY/PTY under a configurable
- * single-provider Anthropic standard (default: Claude Sonnet and Claude Haiku at
- * `medium` effort).
+ * single-provider standard (default: NVIDIA NIM, `nvidia/nemotron-3-ultra-550b-a55b`
+ * as orchestrator and subagent, at `medium` effort).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -1127,6 +1127,74 @@ export class GooseAdapter extends BaseAdapter {
   }
 }
 
+export class CodexAdapter extends BaseAdapter {
+  constructor() {
+    super("codex", "codex");
+  }
+
+  /** Isolated CODEX_HOME per agent (never the user's ~/.codex); config is written per trial in buildInvocation. */
+  prepareAgent(ctx) {
+    const env = { ...process.env };
+    if (!isGatewayMode(ctx)) throw new Error("codex só roda em gateway mode (upstream openai/ollama).");
+    if (!ctx.proxyUrl) throw new Error("Gateway mode (non-anthropic upstream) requires the telemetry proxy; remove --no-proxy.");
+    scrubRealKey(env, ctx);
+    const home = path.join(ctx.runTmp || os.tmpdir(), "codex_home");
+    fs.mkdirSync(home, { recursive: true });
+    env.CODEX_HOME = home;
+    env.BENCH_API_KEY = GATEWAY_FAKE_KEY;
+    return env;
+  }
+
+  buildInvocation({ binPath, prompt, ws, ctx }) {
+    const home = path.join(ctx.runTmp || os.tmpdir(), "codex_home");
+    fs.mkdirSync(home, { recursive: true });
+    const wsDir = path.resolve(ws || process.cwd());
+    const q = (v) => JSON.stringify(String(v));
+    const toml = [
+      `model_provider = ${q("bench")}`,
+      `model = ${q(ctx.model)}`,
+      `model_context_window = 1000000`,
+      `approval_policy = "never"`,
+      `sandbox_mode = "danger-full-access"`,
+      `check_for_update_on_startup = false`,
+      ``,
+      `[analytics]`,
+      `enabled = false`,
+      ``,
+      `[feedback]`,
+      `enabled = false`,
+      ``,
+      `[projects.${q(wsDir)}]`,
+      `trust_level = "trusted"`,
+      ``,
+      `[model_providers.bench]`,
+      `name = "bench"`,
+      `base_url = ${q(`${ctx.proxyUrl}/v1`)}`,
+      `env_key = "BENCH_API_KEY"`,
+      `wire_api = "responses"`,
+      `stream_idle_timeout_ms = 86400000`,
+      `stream_max_retries = 0`,
+      `request_max_retries = 0`,
+      ``,
+    ].join("\n");
+    fs.writeFileSync(path.join(home, "config.toml"), toml, "utf8");
+    return {
+      mode: "tui",
+      cmd: binPath,
+      args: ["--dangerously-bypass-approvals-and-sandbox", "--no-alt-screen", "-C", wsDir],
+      stdin: null,
+      tui: {
+        promptPaste: prompt,
+        bracketedPaste: true,
+        promptDelayS: 3.0,
+        autoTrust: true,
+        idleSeconds: 30,
+        exitSequences: ["/exit\r", "\x03\x03"],
+      },
+    };
+  }
+}
+
 export class CustomAdapter extends BaseAdapter {
   constructor(name, template) {
     const tokens = splitShellTemplate(template);
@@ -1221,6 +1289,7 @@ export const BUILTIN_ADAPTERS = {
   hermes: () => new HermesAdapter(),
   opencode: () => new OpenCodeAdapter(),
   goose: () => new GooseAdapter(),
+  codex: () => new CodexAdapter(),
 };
 
 export function resolveAdapter(agentName, customTemplate = null) {

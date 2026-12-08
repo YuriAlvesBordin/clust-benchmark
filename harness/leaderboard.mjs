@@ -215,11 +215,11 @@ export function generateLeaderboard({
   md.push("# Clust Benchmark Leaderboard");
   md.push("");
   md.push(
-    "Reproducible comparative results across **ASCII Tetris (Python)**, **Conway's Game of Life (Python)**, and **Liquid Simulator (HTML + CSS + JS)** on a single-provider **Anthropic** orchestrated baseline (`claude-sonnet-5-5` orchestrating `claude-haiku-5-5` subagents, both at `medium` effort)."
+    "Reproducible comparative results across **ASCII Tetris (Python)**, **Conway's Game of Life (Python)**, and **Liquid Simulator (HTML + CSS + JS)** on a single-provider **NVIDIA NIM** orchestrated baseline (`nvidia/nemotron-3-ultra-550b-a55b` as orchestrator and subagent, both at `medium` effort)."
   );
   md.push("");
   md.push(
-    `- **Branch Convention**: Each agent has its own dedicated orphan branch (\`clust\`, \`claude-code\`, \`antigravity\`, \`hermes\`, \`opencode\`, \`goose\`) storing only \`benchmark.yaml\`, \`REPORT.md\`, and \`projects/*\`.`
+    `- **Branch Convention**: Each agent has its own dedicated orphan branch (\`clust\`, \`claude-code\`, \`antigravity\`, \`hermes\`, \`opencode\`, \`goose\`, \`codex\`) storing only \`benchmark.yaml\`, \`REPORT.md\`, and \`projects/*\`.`
   );
   md.push(
     `- **Statistical rigor**: Each task reports the **median** across \`N\` repeated trials (default \`N=3\`) with IQR dispersion; multi-agent cohorts run **interleaved** round-robin.`
