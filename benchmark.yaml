@@ -1,0 +1,2540 @@
+# Clust Benchmark Submission Report (validated against schemas/benchmark-report.schema.json)
+schema_version: 1.0.0
+benchmark:
+  id: antigravity-nvidia-nemotron-3-ultra-550b-a55b-medium-2026-12-08T16-51-08-515Z
+  suite: clust-benchmark
+  suite_version: 1.0.0
+  execution_mode: tui
+  started_at: '2026-12-08T16:03:06.229Z'
+  finished_at: '2026-12-08T16:51:08.507Z'
+  duration_s: 2882.277
+  harness_git_sha: 9f1942f
+  branch: antigravity
+  repeats: 1
+  execution_order: sequential
+  interleave_cohort_id: null
+  baseline_agent: clust
+agent:
+  name: antigravity
+  version: 1.5.26
+  telemetry_source: proxy
+  model:
+    primary: nvidia/nemotron-3-ultra-550b-a55b
+    tier: sonnet
+    effort: medium
+    effort_enforced_by_proxy: false
+    orchestrator_enabled: false
+    subagent_model: null
+    subagent_effort: null
+    subagent_models: []
+    provider: openai
+  footprint:
+    binary_size_mb: 305.36
+    install_files: 1
+    startup_median_ms: 125.6
+    startup_p95_ms: 127.5
+environment:
+  os: linux
+  os_release: 7.2.11-arch1-1
+  arch: x64
+  cpu_model: Intel(R) Core(TM) i5-4460  CPU @ 3.20GHz
+  cpu_cores: 4
+  ram_gb: 15.49
+  node_version: v26.12.0
+  python_version: Python 3.14.8
+summary:
+  tasks_total: 3
+  tasks_completed: 3
+  tasks_passed_ci: 0
+  overall_score: null
+  max_possible_score: 300
+  score_pct: null
+  tokens_per_quality_point: null
+  billable_tokens_per_quality_point: null
+  timing:
+    total_wall_s: 41.745
+    total_wall_s_median: 41.745
+    median_wall_s: 7.607
+    p95_wall_s: 30.312
+    total_api_wait_s: 2455.355
+    parallel_speedup_x: 58.818
+    tui_first_render_ms: 234
+    wall_s_stats:
+      median: 7.607
+      mean: 13.915
+      stddev: 14.326
+      iqr: 13.243
+      p25: 5.717
+      p75: 18.96
+      min: 3.826
+      max: 30.312
+  tokens:
+    prompt_tokens: 5223355
+    uncached_prompt_tokens: 514939
+    cache_creation_tokens: 0
+    cached_tokens: 4708416
+    completion_tokens: 89272
+    reasoning_tokens: 11416
+    billable_non_cached_tokens: 604211
+    total_tokens: 5312627
+    cache_hit_pct: 90.14
+    est_cost_usd: 0
+    by_model:
+      - model: nvidia/nemotron-3-ultra-550b-a55b
+        requests: 127
+        prompt_tokens: 5223355
+        cache_creation_tokens: 0
+        cached_tokens: 4708416
+        completion_tokens: 89272
+        reasoning_tokens: 11416
+        billable_non_cached_tokens: 604211
+        total_tokens: 5312627
+        api_wait_s: 2455.355
+        est_cost_usd: 0
+        share_pct: 100
+  api_requests:
+    count: 127
+    errors: 0
+    median_latency_ms: 6657.3
+    p95_latency_ms: 105908.4
+    median_ttft_ms: 2030.5
+    p95_ttft_ms: 4583.1
+  tool_calls:
+    emitted: 124
+    executed: 124
+    succeeded: 99
+    failed: 25
+    malformed_json: 0
+    success_pct: 79.84
+    by_tool:
+      - tool: update_steps
+        emitted: 16
+        succeeded: 16
+        failed: 0
+      - tool: write_file
+        emitted: 12
+        succeeded: 11
+        failed: 1
+      - tool: run_command
+        emitted: 67
+        succeeded: 50
+        failed: 17
+      - tool: read_file
+        emitted: 10
+        succeeded: 10
+        failed: 0
+      - tool: edit_file
+        emitted: 19
+        succeeded: 12
+        failed: 7
+  artifacts:
+    total_files: 11
+    total_bytes: 156802
+    total_lines: 5025
+    total_code_lines: 3803
+    languages:
+      python:
+        files: 6
+        lines: 2888
+        code_lines: 2201
+        bytes: 97193
+      javascript:
+        files: 2
+        lines: 1434
+        code_lines: 1041
+        bytes: 38107
+      html:
+        files: 1
+        lines: 115
+        code_lines: 106
+        bytes: 5640
+      other:
+        files: 1
+        lines: 1
+        code_lines: 1
+        bytes: 60
+      css:
+        files: 1
+        lines: 587
+        code_lines: 454
+        bytes: 15802
+tasks:
+  - id: ascii-tetris
+    title: ASCII Tetris (Python)
+    status: completed
+    prompt_sha256: 162c88c591f42b18222146fcb5fee5641bc1657e2818e33f99ac9722411ec48e
+    repeats: 1
+    representative_trial: 1
+    timing:
+      started_at: '2026-12-08T16:03:06.232Z'
+      finished_at: '2026-12-08T16:23:42.873Z'
+      wall_s: 3.826
+      api_wait_s: 1176.271
+      parallel_speedup_x: 0.977
+      tui_first_render_ms: 198.1
+      tui_pty_bytes: 1003742
+    process:
+      exit_code: 0
+      timed_out: false
+      turns: null
+    tokens:
+      prompt_tokens: 2848573
+      uncached_prompt_tokens: 266397
+      cache_creation_tokens: 0
+      cached_tokens: 2582176
+      completion_tokens: 43295
+      reasoning_tokens: 6475
+      billable_non_cached_tokens: 309692
+      total_tokens: 2891868
+      cache_hit_pct: 90.65
+      est_cost_usd: 0
+    statistics:
+      wall_s:
+        median: 3.826
+        mean: 3.826
+        stddev: 0
+        iqr: 0
+        p25: 3.826
+        p75: 3.826
+        min: 3.826
+        max: 3.826
+      api_wait_s:
+        median: 1176.271
+        mean: 1176.271
+        stddev: 0
+        iqr: 0
+        p25: 1176.271
+        p75: 1176.271
+        min: 1176.271
+        max: 1176.271
+      billable_non_cached_tokens:
+        median: 309692
+        mean: 309692
+        stddev: 0
+        iqr: 0
+        p25: 309692
+        p75: 309692
+        min: 309692
+        max: 309692
+      total_tokens:
+        median: 2891868
+        mean: 2891868
+        stddev: 0
+        iqr: 0
+        p25: 2891868
+        p75: 2891868
+        min: 2891868
+        max: 2891868
+      est_cost_usd:
+        median: 0
+        mean: 0
+        stddev: 0
+        iqr: 0
+        p25: 0
+        p75: 0
+        min: 0
+        max: 0
+    trials:
+      - trial: 1
+        status: completed
+        exit_code: 0
+        timed_out: false
+        turns: null
+        wall_s: 3.826
+        wall_raw_s: 1204.196
+        api_time_excluded_s: 1200.37
+        api_wait_s: 1176.271
+        tui_first_render_ms: 198.1
+        tui_pty_bytes: 1003742
+        tokens:
+          prompt_tokens: 2848573
+          uncached_prompt_tokens: 266397
+          cache_creation_tokens: 0
+          cached_tokens: 2582176
+          completion_tokens: 43295
+          reasoning_tokens: 6475
+          billable_non_cached_tokens: 309692
+          total_tokens: 2891868
+          cache_hit_pct: 90.65
+          est_cost_usd: 0
+        tool_calls:
+          emitted: 54
+          executed: 54
+          succeeded: 42
+          failed: 12
+          malformed_json: 0
+          by_tool:
+            - tool: update_steps
+              emitted: 5
+              succeeded: 5
+              failed: 0
+            - tool: write_file
+              emitted: 5
+              succeeded: 4
+              failed: 1
+            - tool: run_command
+              emitted: 26
+              succeeded: 21
+              failed: 5
+            - tool: read_file
+              emitted: 6
+              succeeded: 6
+              failed: 0
+            - tool: edit_file
+              emitted: 12
+              succeeded: 6
+              failed: 6
+        file_count: 3
+        code_lines: 1171
+    api_requests:
+      count: 55
+      errors: 0
+      timeline:
+        - seq: 1
+          timestamp: '2026-12-08T16:03:13.118Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6537
+          ttft_ms: 1632.4
+          effective_effort: null
+          prompt_tokens: 12100
+          cached_tokens: 0
+          completion_tokens: 339
+          total_tokens: 12439
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 2
+          timestamp: '2026-12-08T16:04:49.160Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 96008
+          ttft_ms: 1306.4
+          effective_effort: null
+          prompt_tokens: 12247
+          cached_tokens: 8768
+          completion_tokens: 5519
+          total_tokens: 17766
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 3
+          timestamp: '2026-12-08T16:04:53.433Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4237.1
+          ttft_ms: 1903.8
+          effective_effort: null
+          prompt_tokens: 17769
+          cached_tokens: 0
+          completion_tokens: 110
+          total_tokens: 17879
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 4
+          timestamp: '2026-12-08T16:05:44.181Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 50728.2
+          ttft_ms: 1863.3
+          effective_effort: null
+          prompt_tokens: 17888
+          cached_tokens: 17536
+          completion_tokens: 1992
+          total_tokens: 19880
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 5
+          timestamp: '2026-12-08T16:05:47.706Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3509.7
+          ttft_ms: 2316.3
+          effective_effort: null
+          prompt_tokens: 19891
+          cached_tokens: 17536
+          completion_tokens: 111
+          total_tokens: 20002
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 6
+          timestamp: '2026-12-08T16:08:17.642Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 149907.4
+          ttft_ms: 1942.7
+          effective_effort: null
+          prompt_tokens: 20010
+          cached_tokens: 17536
+          completion_tokens: 6305
+          total_tokens: 26315
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 7
+          timestamp: '2026-12-08T16:08:22.662Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4976.5
+          ttft_ms: 2534.1
+          effective_effort: null
+          prompt_tokens: 26295
+          cached_tokens: 0
+          completion_tokens: 111
+          total_tokens: 26406
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 8
+          timestamp: '2026-12-08T16:08:25.687Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 2485.3
+          ttft_ms: 1663
+          effective_effort: null
+          prompt_tokens: 26414
+          cached_tokens: 21920
+          completion_tokens: 108
+          total_tokens: 26522
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 9
+          timestamp: '2026-12-08T16:08:30.056Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4319
+          ttft_ms: 2111.1
+          effective_effort: null
+          prompt_tokens: 26552
+          cached_tokens: 26304
+          completion_tokens: 104
+          total_tokens: 26656
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 10
+          timestamp: '2026-12-08T16:08:37.581Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 7400.9
+          ttft_ms: 1074.9
+          effective_effort: null
+          prompt_tokens: 29395
+          cached_tokens: 26304
+          completion_tokens: 219
+          total_tokens: 29614
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 11
+          timestamp: '2026-12-08T16:09:17.129Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 39505.8
+          ttft_ms: 1507.7
+          effective_effort: null
+          prompt_tokens: 37798
+          cached_tokens: 26304
+          completion_tokens: 1235
+          total_tokens: 39033
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 12
+          timestamp: '2026-12-08T16:09:24.675Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 7492.7
+          ttft_ms: 2838.5
+          effective_effort: null
+          prompt_tokens: 38077
+          cached_tokens: 35072
+          completion_tokens: 93
+          total_tokens: 38170
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 13
+          timestamp: '2026-12-08T16:09:30.635Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5418.8
+          ttft_ms: 1803.2
+          effective_effort: null
+          prompt_tokens: 38470
+          cached_tokens: 35072
+          completion_tokens: 226
+          total_tokens: 38696
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 14
+          timestamp: '2026-12-08T16:09:35.359Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4686.9
+          ttft_ms: 2164.7
+          effective_effort: null
+          prompt_tokens: 38735
+          cached_tokens: 35072
+          completion_tokens: 96
+          total_tokens: 38831
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 15
+          timestamp: '2026-12-08T16:09:42.536Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6657.3
+          ttft_ms: 2630.5
+          effective_effort: null
+          prompt_tokens: 38861
+          cached_tokens: 35072
+          completion_tokens: 110
+          total_tokens: 38971
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 16
+          timestamp: '2026-12-08T16:09:52.506Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 9926.9
+          ttft_ms: 1922.7
+          effective_effort: null
+          prompt_tokens: 39057
+          cached_tokens: 35072
+          completion_tokens: 228
+          total_tokens: 39285
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 17
+          timestamp: '2026-12-08T16:09:57.265Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4729.5
+          ttft_ms: 1293.5
+          effective_effort: null
+          prompt_tokens: 39332
+          cached_tokens: 35072
+          completion_tokens: 163
+          total_tokens: 39495
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 18
+          timestamp: '2026-12-08T16:11:50.349Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 113039.3
+          ttft_ms: 2922.5
+          effective_effort: null
+          prompt_tokens: 39610
+          cached_tokens: 35072
+          completion_tokens: 5554
+          total_tokens: 45164
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 19
+          timestamp: '2026-12-08T16:15:06.983Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 196595.4
+          ttft_ms: 1954.3
+          effective_effort: null
+          prompt_tokens: 45229
+          cached_tokens: 39456
+          completion_tokens: 5539
+          total_tokens: 50768
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 20
+          timestamp: '2026-12-08T16:15:15.594Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 8582.9
+          ttft_ms: 2888.5
+          effective_effort: null
+          prompt_tokens: 50781
+          cached_tokens: 17536
+          completion_tokens: 230
+          total_tokens: 51011
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 21
+          timestamp: '2026-12-08T16:15:21.124Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5492.2
+          ttft_ms: 1900.6
+          effective_effort: null
+          prompt_tokens: 51577
+          cached_tokens: 48224
+          completion_tokens: 170
+          total_tokens: 51747
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 22
+          timestamp: '2026-12-08T16:15:32.605Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 11447.9
+          ttft_ms: 1970.3
+          effective_effort: null
+          prompt_tokens: 52181
+          cached_tokens: 48224
+          completion_tokens: 360
+          total_tokens: 52541
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 23
+          timestamp: '2026-12-08T16:15:40.179Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 7451.1
+          ttft_ms: 1314
+          effective_effort: null
+          prompt_tokens: 53651
+          cached_tokens: 48224
+          completion_tokens: 310
+          total_tokens: 53961
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 24
+          timestamp: '2026-12-08T16:15:53.381Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 13123.4
+          ttft_ms: 2014.4
+          effective_effort: null
+          prompt_tokens: 54070
+          cached_tokens: 52608
+          completion_tokens: 527
+          total_tokens: 54597
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 25
+          timestamp: '2026-12-08T16:16:32.973Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 39513.4
+          ttft_ms: 2124.6
+          effective_effort: null
+          prompt_tokens: 54612
+          cached_tokens: 52608
+          completion_tokens: 1107
+          total_tokens: 55719
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 26
+          timestamp: '2026-12-08T16:17:05.089Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 32041.2
+          ttft_ms: 2486.7
+          effective_effort: null
+          prompt_tokens: 55342
+          cached_tokens: 52608
+          completion_tokens: 1020
+          total_tokens: 56362
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 27
+          timestamp: '2026-12-08T16:17:24.417Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 19279.2
+          ttft_ms: 1340.7
+          effective_effort: null
+          prompt_tokens: 56291
+          cached_tokens: 52608
+          completion_tokens: 555
+          total_tokens: 56846
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 28
+          timestamp: '2026-12-08T16:17:44.788Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 20338.2
+          ttft_ms: 3374
+          effective_effort: null
+          prompt_tokens: 56893
+          cached_tokens: 52608
+          completion_tokens: 784
+          total_tokens: 57677
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 29
+          timestamp: '2026-12-08T16:17:48.947Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3612.2
+          ttft_ms: 2013.1
+          effective_effort: null
+          prompt_tokens: 57323
+          cached_tokens: 52608
+          completion_tokens: 108
+          total_tokens: 57431
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 30
+          timestamp: '2026-12-08T16:18:00.194Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 9620.1
+          ttft_ms: 2799.4
+          effective_effort: null
+          prompt_tokens: 59843
+          cached_tokens: 56992
+          completion_tokens: 393
+          total_tokens: 60236
+          tool_calls_emitted: 1
+          retries: 2
+          retry_wait_ms: 1500
+        - seq: 31
+          timestamp: '2026-12-08T16:18:14.703Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 14429.8
+          ttft_ms: 2007.1
+          effective_effort: null
+          prompt_tokens: 60300
+          cached_tokens: 56992
+          completion_tokens: 496
+          total_tokens: 60796
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 32
+          timestamp: '2026-12-08T16:18:29.041Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 12744.8
+          ttft_ms: 3221
+          effective_effort: null
+          prompt_tokens: 60938
+          cached_tokens: 56992
+          completion_tokens: 345
+          total_tokens: 61283
+          tool_calls_emitted: 1
+          retries: 2
+          retry_wait_ms: 1500
+        - seq: 33
+          timestamp: '2026-12-08T16:19:10.301Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 39679.4
+          ttft_ms: 2347.9
+          effective_effort: null
+          prompt_tokens: 61329
+          cached_tokens: 56992
+          completion_tokens: 1538
+          total_tokens: 62867
+          tool_calls_emitted: 1
+          retries: 2
+          retry_wait_ms: 1500
+        - seq: 34
+          timestamp: '2026-12-08T16:19:16.339Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5949.6
+          ttft_ms: 1728.6
+          effective_effort: null
+          prompt_tokens: 61774
+          cached_tokens: 56992
+          completion_tokens: 297
+          total_tokens: 62071
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 35
+          timestamp: '2026-12-08T16:19:41.469Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 23547.9
+          ttft_ms: 1972.8
+          effective_effort: null
+          prompt_tokens: 62159
+          cached_tokens: 61376
+          completion_tokens: 890
+          total_tokens: 63049
+          tool_calls_emitted: 1
+          retries: 2
+          retry_wait_ms: 1500
+        - seq: 36
+          timestamp: '2026-12-08T16:19:50.671Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 9116.1
+          ttft_ms: 3998.4
+          effective_effort: null
+          prompt_tokens: 62530
+          cached_tokens: 61376
+          completion_tokens: 319
+          total_tokens: 62849
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 37
+          timestamp: '2026-12-08T16:20:06.165Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 15392.8
+          ttft_ms: 2246
+          effective_effort: null
+          prompt_tokens: 62890
+          cached_tokens: 61376
+          completion_tokens: 553
+          total_tokens: 63443
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 38
+          timestamp: '2026-12-08T16:20:19.010Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 11305.9
+          ttft_ms: 2546.2
+          effective_effort: null
+          prompt_tokens: 63421
+          cached_tokens: 61376
+          completion_tokens: 349
+          total_tokens: 63770
+          tool_calls_emitted: 1
+          retries: 2
+          retry_wait_ms: 1500
+        - seq: 39
+          timestamp: '2026-12-08T16:20:21.736Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 2690.8
+          ttft_ms: 1481.3
+          effective_effort: null
+          prompt_tokens: 63804
+          cached_tokens: 61376
+          completion_tokens: 164
+          total_tokens: 63968
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 40
+          timestamp: '2026-12-08T16:20:29.193Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6872.8
+          ttft_ms: 2571.5
+          effective_effort: null
+          prompt_tokens: 64326
+          cached_tokens: 61376
+          completion_tokens: 356
+          total_tokens: 64682
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 41
+          timestamp: '2026-12-08T16:20:33.480Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4202.3
+          ttft_ms: 2680.6
+          effective_effort: null
+          prompt_tokens: 64735
+          cached_tokens: 61376
+          completion_tokens: 100
+          total_tokens: 64835
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 42
+          timestamp: '2026-12-08T16:20:37.216Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3698.6
+          ttft_ms: 1382
+          effective_effort: null
+          prompt_tokens: 65259
+          cached_tokens: 61376
+          completion_tokens: 235
+          total_tokens: 65494
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 43
+          timestamp: '2026-12-08T16:20:42.506Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4695.3
+          ttft_ms: 2348.2
+          effective_effort: null
+          prompt_tokens: 65546
+          cached_tokens: 61376
+          completion_tokens: 108
+          total_tokens: 65654
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 44
+          timestamp: '2026-12-08T16:20:53.640Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 11005.7
+          ttft_ms: 2137.4
+          effective_effort: null
+          prompt_tokens: 67829
+          cached_tokens: 61376
+          completion_tokens: 381
+          total_tokens: 68210
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 45
+          timestamp: '2026-12-08T16:21:29.100Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 34863.9
+          ttft_ms: 4230.9
+          effective_effort: null
+          prompt_tokens: 68570
+          cached_tokens: 65760
+          completion_tokens: 857
+          total_tokens: 69427
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 46
+          timestamp: '2026-12-08T16:21:31.066Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 1931.3
+          ttft_ms: 1148.6
+          effective_effort: null
+          prompt_tokens: 69129
+          cached_tokens: 65760
+          completion_tokens: 96
+          total_tokens: 69225
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 47
+          timestamp: '2026-12-08T16:21:44.061Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 9443.9
+          ttft_ms: 3664.2
+          effective_effort: null
+          prompt_tokens: 69859
+          cached_tokens: 65760
+          completion_tokens: 506
+          total_tokens: 70365
+          tool_calls_emitted: 1
+          retries: 3
+          retry_wait_ms: 3500
+        - seq: 48
+          timestamp: '2026-12-08T16:21:47.812Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3705
+          ttft_ms: 2319
+          effective_effort: null
+          prompt_tokens: 70418
+          cached_tokens: 65760
+          completion_tokens: 109
+          total_tokens: 70527
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 49
+          timestamp: '2026-12-08T16:21:52.843Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4863.8
+          ttft_ms: 3609.6
+          effective_effort: null
+          prompt_tokens: 72543
+          cached_tokens: 70144
+          completion_tokens: 118
+          total_tokens: 72661
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 50
+          timestamp: '2026-12-08T16:22:02.992Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 9497.3
+          ttft_ms: 3194
+          effective_effort: null
+          prompt_tokens: 73050
+          cached_tokens: 70144
+          completion_tokens: 122
+          total_tokens: 73172
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 51
+          timestamp: '2026-12-08T16:22:09.297Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5695.7
+          ttft_ms: 3717
+          effective_effort: null
+          prompt_tokens: 73541
+          cached_tokens: 70144
+          completion_tokens: 125
+          total_tokens: 73666
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 52
+          timestamp: '2026-12-08T16:22:15.649Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6210.7
+          ttft_ms: 1712.1
+          effective_effort: null
+          prompt_tokens: 74103
+          cached_tokens: 70144
+          completion_tokens: 240
+          total_tokens: 74343
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 53
+          timestamp: '2026-12-08T16:22:27.100Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 7852.6
+          ttft_ms: 4761.3
+          effective_effort: null
+          prompt_tokens: 74412
+          cached_tokens: 70144
+          completion_tokens: 119
+          total_tokens: 74531
+          tool_calls_emitted: 1
+          retries: 3
+          retry_wait_ms: 3500
+        - seq: 54
+          timestamp: '2026-12-08T16:22:55.989Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 25337.8
+          ttft_ms: 11266.6
+          effective_effort: null
+          prompt_tokens: 74530
+          cached_tokens: 70144
+          completion_tokens: 618
+          total_tokens: 75148
+          tool_calls_emitted: 1
+          retries: 3
+          retry_wait_ms: 3500
+        - seq: 55
+          timestamp: '2026-12-08T16:23:10.470Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 12874
+          ttft_ms: 2030.5
+          effective_effort: null
+          prompt_tokens: 75284
+          cached_tokens: 74528
+          completion_tokens: 528
+          total_tokens: 75812
+          tool_calls_emitted: 0
+          retries: 2
+          retry_wait_ms: 1500
+    tool_calls:
+      emitted: 54
+      executed: 54
+      succeeded: 42
+      failed: 12
+      malformed_json: 0
+      by_tool:
+        - tool: update_steps
+          emitted: 5
+          succeeded: 5
+          failed: 0
+        - tool: write_file
+          emitted: 5
+          succeeded: 4
+          failed: 1
+        - tool: run_command
+          emitted: 26
+          succeeded: 21
+          failed: 5
+        - tool: read_file
+          emitted: 6
+          succeeded: 6
+          failed: 0
+        - tool: edit_file
+          emitted: 12
+          succeeded: 6
+          failed: 6
+    artifacts:
+      output_dir: projects/ascii-tetris
+      file_count: 3
+      total_bytes: 54057
+      total_lines: 1565
+      total_code_lines: 1171
+      files:
+        - path: projects/ascii-tetris/engine.py
+          bytes: 19769
+          lines: 560
+          code_lines: 422
+          comment_lines: 38
+          blank_lines: 100
+          language: python
+          sha256: 3d661af282fa5c7e8c40bab89a60d7bbdbd46b1789124472f5f07d78903532b4
+        - path: projects/ascii-tetris/main.py
+          bytes: 8015
+          lines: 279
+          code_lines: 215
+          comment_lines: 17
+          blank_lines: 47
+          language: python
+          sha256: f95f998eeeac4e558665c9644e6fb84c09d1e82ebfd167c573f33df844151a49
+        - path: projects/ascii-tetris/test_tetris.py
+          bytes: 26273
+          lines: 726
+          code_lines: 534
+          comment_lines: 67
+          blank_lines: 125
+          language: python
+          sha256: 179d4ee196208d2db889ce69ecce2fc88548c2300cdeffe30eb9abf65a701f28
+    quality_evaluation:
+      status: pending_ci
+      score: null
+      max_score: 100
+      evaluated_at: null
+      categories: {}
+      checks: []
+      static_analysis: {}
+      performance: {}
+  - id: conway-life
+    title: Conway's Game of Life (Python)
+    status: completed
+    prompt_sha256: f5b719c2a4e73fa034a4c06aab419f20b55db9ff068afdac0eecb8961c2a2f8b
+    repeats: 1
+    representative_trial: 1
+    timing:
+      started_at: '2026-12-08T16:23:42.889Z'
+      finished_at: '2026-12-08T16:34:26.109Z'
+      wall_s: 7.607
+      api_wait_s: 466.079
+      parallel_speedup_x: 0.763
+      tui_first_render_ms: 420.1
+      tui_pty_bytes: 480026
+    process:
+      exit_code: 0
+      timed_out: false
+      turns: null
+    tokens:
+      prompt_tokens: 964097
+      uncached_prompt_tokens: 100449
+      cache_creation_tokens: 0
+      cached_tokens: 863648
+      completion_tokens: 19734
+      reasoning_tokens: 3536
+      billable_non_cached_tokens: 120183
+      total_tokens: 983831
+      cache_hit_pct: 89.58
+      est_cost_usd: 0
+    statistics:
+      wall_s:
+        median: 7.607
+        mean: 7.607
+        stddev: 0
+        iqr: 0
+        p25: 7.607
+        p75: 7.607
+        min: 7.607
+        max: 7.607
+      api_wait_s:
+        median: 466.079
+        mean: 466.079
+        stddev: 0
+        iqr: 0
+        p25: 466.079
+        p75: 466.079
+        min: 466.079
+        max: 466.079
+      billable_non_cached_tokens:
+        median: 120183
+        mean: 120183
+        stddev: 0
+        iqr: 0
+        p25: 120183
+        p75: 120183
+        min: 120183
+        max: 120183
+      total_tokens:
+        median: 983831
+        mean: 983831
+        stddev: 0
+        iqr: 0
+        p25: 983831
+        p75: 983831
+        min: 983831
+        max: 983831
+      est_cost_usd:
+        median: 0
+        mean: 0
+        stddev: 0
+        iqr: 0
+        p25: 0
+        p75: 0
+        min: 0
+        max: 0
+    trials:
+      - trial: 1
+        status: completed
+        exit_code: 0
+        timed_out: false
+        turns: null
+        wall_s: 7.607
+        wall_raw_s: 610.787
+        api_time_excluded_s: 603.18
+        api_wait_s: 466.079
+        tui_first_render_ms: 420.1
+        tui_pty_bytes: 480026
+        tokens:
+          prompt_tokens: 964097
+          uncached_prompt_tokens: 100449
+          cache_creation_tokens: 0
+          cached_tokens: 863648
+          completion_tokens: 19734
+          reasoning_tokens: 3536
+          billable_non_cached_tokens: 120183
+          total_tokens: 983831
+          cache_hit_pct: 89.58
+          est_cost_usd: 0
+        tool_calls:
+          emitted: 29
+          executed: 29
+          succeeded: 26
+          failed: 3
+          malformed_json: 0
+          by_tool:
+            - tool: update_steps
+              emitted: 5
+              succeeded: 5
+              failed: 0
+            - tool: write_file
+              emitted: 3
+              succeeded: 3
+              failed: 0
+            - tool: run_command
+              emitted: 10
+              succeeded: 8
+              failed: 2
+            - tool: read_file
+              emitted: 4
+              succeeded: 4
+              failed: 0
+            - tool: edit_file
+              emitted: 7
+              succeeded: 6
+              failed: 1
+        file_count: 3
+        code_lines: 1030
+    api_requests:
+      count: 30
+      errors: 0
+      timeline:
+        - seq: 1
+          timestamp: '2026-12-08T16:23:50.809Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6813.3
+          ttft_ms: 1834.4
+          effective_effort: null
+          prompt_tokens: 11855
+          cached_tokens: 0
+          completion_tokens: 250
+          total_tokens: 12105
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 2
+          timestamp: '2026-12-08T16:25:36.753Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 105908.4
+          ttft_ms: 1170
+          effective_effort: null
+          prompt_tokens: 11972
+          cached_tokens: 8768
+          completion_tokens: 3810
+          total_tokens: 15782
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 3
+          timestamp: '2026-12-08T16:25:40.917Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4146.4
+          ttft_ms: 1463.6
+          effective_effort: null
+          prompt_tokens: 15789
+          cached_tokens: 8768
+          completion_tokens: 108
+          total_tokens: 15897
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 4
+          timestamp: '2026-12-08T16:26:06.342Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 25400.4
+          ttft_ms: 1590
+          effective_effort: null
+          prompt_tokens: 15906
+          cached_tokens: 13152
+          completion_tokens: 1712
+          total_tokens: 17618
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 5
+          timestamp: '2026-12-08T16:26:09.309Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 2918.7
+          ttft_ms: 1179.7
+          effective_effort: null
+          prompt_tokens: 17627
+          cached_tokens: 13152
+          completion_tokens: 109
+          total_tokens: 17736
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 6
+          timestamp: '2026-12-08T16:28:04.438Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 115099.7
+          ttft_ms: 2403
+          effective_effort: null
+          prompt_tokens: 17744
+          cached_tokens: 17536
+          completion_tokens: 6039
+          total_tokens: 23783
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 7
+          timestamp: '2026-12-08T16:28:08.347Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3889.5
+          ttft_ms: 1641.8
+          effective_effort: null
+          prompt_tokens: 23793
+          cached_tokens: 17536
+          completion_tokens: 109
+          total_tokens: 23902
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 8
+          timestamp: '2026-12-08T16:28:10.770Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 2379.7
+          ttft_ms: 1002.2
+          effective_effort: null
+          prompt_tokens: 23910
+          cached_tokens: 21920
+          completion_tokens: 105
+          total_tokens: 24015
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 9
+          timestamp: '2026-12-08T16:28:16.048Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3758.5
+          ttft_ms: 1404.7
+          effective_effort: null
+          prompt_tokens: 26326
+          cached_tokens: 21920
+          completion_tokens: 195
+          total_tokens: 26521
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 10
+          timestamp: '2026-12-08T16:29:20.588Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 64503
+          ttft_ms: 1726.7
+          effective_effort: null
+          prompt_tokens: 32684
+          cached_tokens: 26304
+          completion_tokens: 2156
+          total_tokens: 34840
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 11
+          timestamp: '2026-12-08T16:29:41.485Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 20870.2
+          ttft_ms: 1189.1
+          effective_effort: null
+          prompt_tokens: 33131
+          cached_tokens: 30688
+          completion_tokens: 1013
+          total_tokens: 34144
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 12
+          timestamp: '2026-12-08T16:29:58.182Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 16651.9
+          ttft_ms: 1429.1
+          effective_effort: null
+          prompt_tokens: 33632
+          cached_tokens: 30688
+          completion_tokens: 716
+          total_tokens: 34348
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 13
+          timestamp: '2026-12-08T16:30:12.941Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 14737.9
+          ttft_ms: 1659.5
+          effective_effort: null
+          prompt_tokens: 34141
+          cached_tokens: 30688
+          completion_tokens: 607
+          total_tokens: 34748
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 14
+          timestamp: '2026-12-08T16:30:16.570Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3572.2
+          ttft_ms: 2133.5
+          effective_effort: null
+          prompt_tokens: 34738
+          cached_tokens: 30688
+          completion_tokens: 100
+          total_tokens: 34838
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 15
+          timestamp: '2026-12-08T16:30:22.987Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6380.9
+          ttft_ms: 2289.6
+          effective_effort: null
+          prompt_tokens: 35330
+          cached_tokens: 30688
+          completion_tokens: 271
+          total_tokens: 35601
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 16
+          timestamp: '2026-12-08T16:30:25.860Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 2816.4
+          ttft_ms: 1075.8
+          effective_effort: null
+          prompt_tokens: 35525
+          cached_tokens: 35072
+          completion_tokens: 99
+          total_tokens: 35624
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 17
+          timestamp: '2026-12-08T16:30:30.547Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3165.2
+          ttft_ms: 1527.5
+          effective_effort: null
+          prompt_tokens: 36201
+          cached_tokens: 35072
+          completion_tokens: 100
+          total_tokens: 36301
+          tool_calls_emitted: 1
+          retries: 2
+          retry_wait_ms: 1500
+        - seq: 18
+          timestamp: '2026-12-08T16:30:33.766Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3136.1
+          ttft_ms: 1125.3
+          effective_effort: null
+          prompt_tokens: 36630
+          cached_tokens: 35072
+          completion_tokens: 145
+          total_tokens: 36775
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 19
+          timestamp: '2026-12-08T16:30:36.142Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 2308.4
+          ttft_ms: 955.6
+          effective_effort: null
+          prompt_tokens: 36822
+          cached_tokens: 35072
+          completion_tokens: 106
+          total_tokens: 36928
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 20
+          timestamp: '2026-12-08T16:30:40.467Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 2784.1
+          ttft_ms: 1000.8
+          effective_effort: null
+          prompt_tokens: 38450
+          cached_tokens: 35072
+          completion_tokens: 113
+          total_tokens: 38563
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 21
+          timestamp: '2026-12-08T16:30:46.082Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5493.9
+          ttft_ms: 1211
+          effective_effort: null
+          prompt_tokens: 39140
+          cached_tokens: 35072
+          completion_tokens: 176
+          total_tokens: 39316
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 22
+          timestamp: '2026-12-08T16:30:58.501Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4855.3
+          ttft_ms: 2648.4
+          effective_effort: null
+          prompt_tokens: 39358
+          cached_tokens: 35072
+          completion_tokens: 96
+          total_tokens: 39454
+          tool_calls_emitted: 1
+          retries: 4
+          retry_wait_ms: 7500
+        - seq: 23
+          timestamp: '2026-12-08T16:31:07.064Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4947.5
+          ttft_ms: 3068.7
+          effective_effort: null
+          prompt_tokens: 40008
+          cached_tokens: 35072
+          completion_tokens: 124
+          total_tokens: 40132
+          tool_calls_emitted: 1
+          retries: 3
+          retry_wait_ms: 3500
+        - seq: 24
+          timestamp: '2026-12-08T16:33:17.662Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6974.2
+          ttft_ms: 5897.2
+          effective_effort: null
+          prompt_tokens: 40257
+          cached_tokens: 39456
+          completion_tokens: 130
+          total_tokens: 40387
+          tool_calls_emitted: 1
+          retries: 8
+          retry_wait_ms: 123500
+        - seq: 25
+          timestamp: '2026-12-08T16:33:21.031Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3205.3
+          ttft_ms: 1405.7
+          effective_effort: null
+          prompt_tokens: 40769
+          cached_tokens: 39456
+          completion_tokens: 134
+          total_tokens: 40903
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 26
+          timestamp: '2026-12-08T16:33:23.498Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 2359.2
+          ttft_ms: 1200
+          effective_effort: null
+          prompt_tokens: 41045
+          cached_tokens: 39456
+          completion_tokens: 132
+          total_tokens: 41177
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 27
+          timestamp: '2026-12-08T16:33:29.557Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5943.4
+          ttft_ms: 1735.1
+          effective_effort: null
+          prompt_tokens: 41268
+          cached_tokens: 39456
+          completion_tokens: 211
+          total_tokens: 41479
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 28
+          timestamp: '2026-12-08T16:33:33.373Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3271.1
+          ttft_ms: 1566.2
+          effective_effort: null
+          prompt_tokens: 41510
+          cached_tokens: 39456
+          completion_tokens: 138
+          total_tokens: 41648
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 29
+          timestamp: '2026-12-08T16:33:40.785Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4849.5
+          ttft_ms: 2547.8
+          effective_effort: null
+          prompt_tokens: 44210
+          cached_tokens: 39456
+          completion_tokens: 141
+          total_tokens: 44351
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 30
+          timestamp: '2026-12-08T16:33:53.754Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 12938.2
+          ttft_ms: 1297.6
+          effective_effort: null
+          prompt_tokens: 44326
+          cached_tokens: 43840
+          completion_tokens: 589
+          total_tokens: 44915
+          tool_calls_emitted: 0
+          retries: 0
+          retry_wait_ms: 0
+    tool_calls:
+      emitted: 29
+      executed: 29
+      succeeded: 26
+      failed: 3
+      malformed_json: 0
+      by_tool:
+        - tool: update_steps
+          emitted: 5
+          succeeded: 5
+          failed: 0
+        - tool: write_file
+          emitted: 3
+          succeeded: 3
+          failed: 0
+        - tool: run_command
+          emitted: 10
+          succeeded: 8
+          failed: 2
+        - tool: read_file
+          emitted: 4
+          succeeded: 4
+          failed: 0
+        - tool: edit_file
+          emitted: 7
+          succeeded: 6
+          failed: 1
+    artifacts:
+      output_dir: projects/conway-life
+      file_count: 3
+      total_bytes: 43136
+      total_lines: 1323
+      total_code_lines: 1030
+      files:
+        - path: projects/conway-life/engine.py
+          bytes: 15720
+          lines: 495
+          code_lines: 402
+          comment_lines: 30
+          blank_lines: 63
+          language: python
+          sha256: e29bbf20a6a32b6d7eb7ce16fe6efc6d99fcf410c47b12af662c376d4f993ea1
+        - path: projects/conway-life/main.py
+          bytes: 6538
+          lines: 248
+          code_lines: 190
+          comment_lines: 17
+          blank_lines: 41
+          language: python
+          sha256: 6907bd6f27a7508f821911946570ab99ac0a31c37222f30768f3957bfa105496
+        - path: projects/conway-life/test_life.py
+          bytes: 20878
+          lines: 580
+          code_lines: 438
+          comment_lines: 48
+          blank_lines: 94
+          language: python
+          sha256: 6908c8b8e8ce044079d4b9d30a2c33c2d983553bed6c39d13cff74bfebb83a0b
+    quality_evaluation:
+      status: pending_ci
+      score: null
+      max_score: 100
+      evaluated_at: null
+      categories: {}
+      checks: []
+      static_analysis: {}
+      performance: {}
+  - id: liquid-sim
+    title: Interactive Liquid Simulator (HTML + CSS + JS)
+    status: completed
+    prompt_sha256: 01b4112c0a3d06312d0fb72218da99d319514a1a48ab483578965387e94f67b2
+    repeats: 1
+    representative_trial: 1
+    timing:
+      started_at: '2026-12-08T16:34:26.112Z'
+      finished_at: '2026-12-08T16:51:08.503Z'
+      wall_s: 30.312
+      api_wait_s: 813.005
+      parallel_speedup_x: 0.838
+      tui_first_render_ms: 234
+      tui_pty_bytes: 734986
+    process:
+      exit_code: 0
+      timed_out: false
+      turns: null
+    tokens:
+      prompt_tokens: 1410685
+      uncached_prompt_tokens: 148093
+      cache_creation_tokens: 0
+      cached_tokens: 1262592
+      completion_tokens: 26243
+      reasoning_tokens: 1405
+      billable_non_cached_tokens: 174336
+      total_tokens: 1436928
+      cache_hit_pct: 89.5
+      est_cost_usd: 0
+    statistics:
+      wall_s:
+        median: 30.312
+        mean: 30.312
+        stddev: 0
+        iqr: 0
+        p25: 30.312
+        p75: 30.312
+        min: 30.312
+        max: 30.312
+      api_wait_s:
+        median: 813.005
+        mean: 813.005
+        stddev: 0
+        iqr: 0
+        p25: 813.005
+        p75: 813.005
+        min: 813.005
+        max: 813.005
+      billable_non_cached_tokens:
+        median: 174336
+        mean: 174336
+        stddev: 0
+        iqr: 0
+        p25: 174336
+        p75: 174336
+        min: 174336
+        max: 174336
+      total_tokens:
+        median: 1436928
+        mean: 1436928
+        stddev: 0
+        iqr: 0
+        p25: 1436928
+        p75: 1436928
+        min: 1436928
+        max: 1436928
+      est_cost_usd:
+        median: 0
+        mean: 0
+        stddev: 0
+        iqr: 0
+        p25: 0
+        p75: 0
+        min: 0
+        max: 0
+    trials:
+      - trial: 1
+        status: completed
+        exit_code: 0
+        timed_out: false
+        turns: null
+        wall_s: 30.312
+        wall_raw_s: 969.899
+        api_time_excluded_s: 939.587
+        api_wait_s: 813.005
+        tui_first_render_ms: 234
+        tui_pty_bytes: 734986
+        tokens:
+          prompt_tokens: 1410685
+          uncached_prompt_tokens: 148093
+          cache_creation_tokens: 0
+          cached_tokens: 1262592
+          completion_tokens: 26243
+          reasoning_tokens: 1405
+          billable_non_cached_tokens: 174336
+          total_tokens: 1436928
+          cache_hit_pct: 89.5
+          est_cost_usd: 0
+        tool_calls:
+          emitted: 41
+          executed: 41
+          succeeded: 31
+          failed: 10
+          malformed_json: 0
+          by_tool:
+            - tool: update_steps
+              emitted: 6
+              succeeded: 6
+              failed: 0
+            - tool: write_file
+              emitted: 4
+              succeeded: 4
+              failed: 0
+            - tool: run_command
+              emitted: 31
+              succeeded: 21
+              failed: 10
+        file_count: 5
+        code_lines: 1602
+    api_requests:
+      count: 42
+      errors: 0
+      timeline:
+        - seq: 1
+          timestamp: '2026-12-08T16:34:43.770Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 16781.4
+          ttft_ms: 2031.5
+          effective_effort: null
+          prompt_tokens: 11533
+          cached_tokens: 0
+          completion_tokens: 576
+          total_tokens: 12109
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 2
+          timestamp: '2026-12-08T16:35:22.088Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 38305.9
+          ttft_ms: 1487.7
+          effective_effort: null
+          prompt_tokens: 11699
+          cached_tokens: 8768
+          completion_tokens: 1602
+          total_tokens: 13301
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 3
+          timestamp: '2026-12-08T16:35:26.416Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4311.8
+          ttft_ms: 1603.5
+          effective_effort: null
+          prompt_tokens: 13314
+          cached_tokens: 8768
+          completion_tokens: 130
+          total_tokens: 13444
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 4
+          timestamp: '2026-12-08T16:38:28.582Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 182151.1
+          ttft_ms: 1862.3
+          effective_effort: null
+          prompt_tokens: 13450
+          cached_tokens: 13152
+          completion_tokens: 6417
+          total_tokens: 19867
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 5
+          timestamp: '2026-12-08T16:38:32.566Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3960.1
+          ttft_ms: 2191.5
+          effective_effort: null
+          prompt_tokens: 19870
+          cached_tokens: 0
+          completion_tokens: 132
+          total_tokens: 20002
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 6
+          timestamp: '2026-12-08T16:42:23.895Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 231292.7
+          ttft_ms: 1696.7
+          effective_effort: null
+          prompt_tokens: 20006
+          cached_tokens: 17536
+          completion_tokens: 8375
+          total_tokens: 28381
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 7
+          timestamp: '2026-12-08T16:42:28.965Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5034.6
+          ttft_ms: 2331.8
+          effective_effort: null
+          prompt_tokens: 28383
+          cached_tokens: 13152
+          completion_tokens: 131
+          total_tokens: 28514
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 8
+          timestamp: '2026-12-08T16:43:33.834Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 64331.5
+          ttft_ms: 2255
+          effective_effort: null
+          prompt_tokens: 28519
+          cached_tokens: 26304
+          completion_tokens: 2634
+          total_tokens: 31153
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 9
+          timestamp: '2026-12-08T16:43:37.435Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3549
+          ttft_ms: 1329.5
+          effective_effort: null
+          prompt_tokens: 31157
+          cached_tokens: 26304
+          completion_tokens: 133
+          total_tokens: 31290
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 10
+          timestamp: '2026-12-08T16:43:42.422Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4952.2
+          ttft_ms: 2182.6
+          effective_effort: null
+          prompt_tokens: 31293
+          cached_tokens: 30688
+          completion_tokens: 121
+          total_tokens: 31414
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 11
+          timestamp: '2026-12-08T16:43:47.756Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5292.4
+          ttft_ms: 1661.8
+          effective_effort: null
+          prompt_tokens: 31424
+          cached_tokens: 30688
+          completion_tokens: 115
+          total_tokens: 31539
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 12
+          timestamp: '2026-12-08T16:43:53.303Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5014.7
+          ttft_ms: 1996
+          effective_effort: null
+          prompt_tokens: 31761
+          cached_tokens: 30688
+          completion_tokens: 114
+          total_tokens: 31875
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 13
+          timestamp: '2026-12-08T16:44:00.946Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 7593.9
+          ttft_ms: 4750.4
+          effective_effort: null
+          prompt_tokens: 31891
+          cached_tokens: 30688
+          completion_tokens: 140
+          total_tokens: 32031
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 14
+          timestamp: '2026-12-08T16:44:07.300Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3800.8
+          ttft_ms: 2031.7
+          effective_effort: null
+          prompt_tokens: 32135
+          cached_tokens: 30688
+          completion_tokens: 101
+          total_tokens: 32236
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 15
+          timestamp: '2026-12-08T16:44:14.407Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3563.4
+          ttft_ms: 2910.1
+          effective_effort: null
+          prompt_tokens: 32243
+          cached_tokens: 30688
+          completion_tokens: 81
+          total_tokens: 32324
+          tool_calls_emitted: 1
+          retries: 3
+          retry_wait_ms: 3500
+        - seq: 16
+          timestamp: '2026-12-08T16:44:17.863Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3409.9
+          ttft_ms: 1671.4
+          effective_effort: null
+          prompt_tokens: 32345
+          cached_tokens: 30688
+          completion_tokens: 101
+          total_tokens: 32446
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 17
+          timestamp: '2026-12-08T16:44:22.911Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4997.1
+          ttft_ms: 2047.5
+          effective_effort: null
+          prompt_tokens: 32461
+          cached_tokens: 30688
+          completion_tokens: 93
+          total_tokens: 32554
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 18
+          timestamp: '2026-12-08T16:44:27.849Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4366.7
+          ttft_ms: 1458.3
+          effective_effort: null
+          prompt_tokens: 32568
+          cached_tokens: 30688
+          completion_tokens: 149
+          total_tokens: 32717
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 19
+          timestamp: '2026-12-08T16:45:40.378Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5972.6
+          ttft_ms: 4799.2
+          effective_effort: null
+          prompt_tokens: 33085
+          cached_tokens: 30688
+          completion_tokens: 91
+          total_tokens: 33176
+          tool_calls_emitted: 1
+          retries: 7
+          retry_wait_ms: 63500
+        - seq: 20
+          timestamp: '2026-12-08T16:45:44.062Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3642.3
+          ttft_ms: 2701.9
+          effective_effort: null
+          prompt_tokens: 33196
+          cached_tokens: 30688
+          completion_tokens: 108
+          total_tokens: 33304
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 21
+          timestamp: '2026-12-08T16:45:48.369Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4257.4
+          ttft_ms: 2076.9
+          effective_effort: null
+          prompt_tokens: 33301
+          cached_tokens: 30688
+          completion_tokens: 100
+          total_tokens: 33401
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 22
+          timestamp: '2026-12-08T16:45:55.388Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6973
+          ttft_ms: 1945.3
+          effective_effort: null
+          prompt_tokens: 33413
+          cached_tokens: 30688
+          completion_tokens: 108
+          total_tokens: 33521
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 23
+          timestamp: '2026-12-08T16:45:59.412Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 3484.6
+          ttft_ms: 1823.1
+          effective_effort: null
+          prompt_tokens: 33537
+          cached_tokens: 30688
+          completion_tokens: 139
+          total_tokens: 33676
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 24
+          timestamp: '2026-12-08T16:46:05.753Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4793.7
+          ttft_ms: 3045.5
+          effective_effort: null
+          prompt_tokens: 33701
+          cached_tokens: 30688
+          completion_tokens: 113
+          total_tokens: 33814
+          tool_calls_emitted: 1
+          retries: 2
+          retry_wait_ms: 1500
+        - seq: 25
+          timestamp: '2026-12-08T16:46:15.044Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 9145.2
+          ttft_ms: 3984.5
+          effective_effort: null
+          prompt_tokens: 34889
+          cached_tokens: 30688
+          completion_tokens: 177
+          total_tokens: 35066
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 26
+          timestamp: '2026-12-08T16:46:24.113Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6934.8
+          ttft_ms: 1969
+          effective_effort: null
+          prompt_tokens: 35702
+          cached_tokens: 30688
+          completion_tokens: 122
+          total_tokens: 35824
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 27
+          timestamp: '2026-12-08T16:46:31.990Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 7232.3
+          ttft_ms: 1883.5
+          effective_effort: null
+          prompt_tokens: 36890
+          cached_tokens: 35072
+          completion_tokens: 221
+          total_tokens: 37111
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 28
+          timestamp: '2026-12-08T16:47:15.390Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 8772.5
+          ttft_ms: 4583.1
+          effective_effort: null
+          prompt_tokens: 37162
+          cached_tokens: 35072
+          completion_tokens: 297
+          total_tokens: 37459
+          tool_calls_emitted: 1
+          retries: 6
+          retry_wait_ms: 31500
+        - seq: 29
+          timestamp: '2026-12-08T16:47:20.166Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 4137.4
+          ttft_ms: 2453.8
+          effective_effort: null
+          prompt_tokens: 38500
+          cached_tokens: 35072
+          completion_tokens: 138
+          total_tokens: 38638
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 30
+          timestamp: '2026-12-08T16:47:29.787Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6571.5
+          ttft_ms: 2331.5
+          effective_effort: null
+          prompt_tokens: 38647
+          cached_tokens: 35072
+          completion_tokens: 305
+          total_tokens: 38952
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 31
+          timestamp: '2026-12-08T16:47:41.185Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 8273.2
+          ttft_ms: 2360.6
+          effective_effort: null
+          prompt_tokens: 39189
+          cached_tokens: 35072
+          completion_tokens: 325
+          total_tokens: 39514
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 32
+          timestamp: '2026-12-08T16:47:48.820Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 7493.6
+          ttft_ms: 2473.4
+          effective_effort: null
+          prompt_tokens: 40579
+          cached_tokens: 35072
+          completion_tokens: 347
+          total_tokens: 40926
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 33
+          timestamp: '2026-12-08T16:48:06.198Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 10757.3
+          ttft_ms: 3608.2
+          effective_effort: null
+          prompt_tokens: 41074
+          cached_tokens: 39456
+          completion_tokens: 238
+          total_tokens: 41312
+          tool_calls_emitted: 1
+          retries: 3
+          retry_wait_ms: 3500
+        - seq: 34
+          timestamp: '2026-12-08T16:48:12.092Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 5250.2
+          ttft_ms: 2260.1
+          effective_effort: null
+          prompt_tokens: 42382
+          cached_tokens: 39456
+          completion_tokens: 101
+          total_tokens: 42483
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 35
+          timestamp: '2026-12-08T16:48:20.768Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 8130.8
+          ttft_ms: 1884.7
+          effective_effort: null
+          prompt_tokens: 42548
+          cached_tokens: 39456
+          completion_tokens: 296
+          total_tokens: 42844
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 36
+          timestamp: '2026-12-08T16:48:35.309Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 10901.1
+          ttft_ms: 2115.6
+          effective_effort: null
+          prompt_tokens: 42953
+          cached_tokens: 39456
+          completion_tokens: 244
+          total_tokens: 43197
+          tool_calls_emitted: 1
+          retries: 2
+          retry_wait_ms: 1500
+        - seq: 37
+          timestamp: '2026-12-08T16:48:44.160Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 8690.7
+          ttft_ms: 1982.6
+          effective_effort: null
+          prompt_tokens: 44251
+          cached_tokens: 39456
+          completion_tokens: 282
+          total_tokens: 44533
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 38
+          timestamp: '2026-12-08T16:49:39.391Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 36620.7
+          ttft_ms: 18083.5
+          effective_effort: null
+          prompt_tokens: 44650
+          cached_tokens: 43840
+          completion_tokens: 238
+          total_tokens: 44888
+          tool_calls_emitted: 1
+          retries: 5
+          retry_wait_ms: 15500
+        - seq: 39
+          timestamp: '2026-12-08T16:49:51.488Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 11445.4
+          ttft_ms: 2151.7
+          effective_effort: null
+          prompt_tokens: 45901
+          cached_tokens: 43840
+          completion_tokens: 223
+          total_tokens: 46124
+          tool_calls_emitted: 1
+          retries: 1
+          retry_wait_ms: 500
+        - seq: 40
+          timestamp: '2026-12-08T16:50:00.659Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6020.4
+          ttft_ms: 3458.8
+          effective_effort: null
+          prompt_tokens: 46147
+          cached_tokens: 43840
+          completion_tokens: 141
+          total_tokens: 46288
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 41
+          timestamp: '2026-12-08T16:50:06.980Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 6273.3
+          ttft_ms: 2080
+          effective_effort: null
+          prompt_tokens: 46282
+          cached_tokens: 43840
+          completion_tokens: 125
+          total_tokens: 46407
+          tool_calls_emitted: 1
+          retries: 0
+          retry_wait_ms: 0
+        - seq: 42
+          timestamp: '2026-12-08T16:50:36.061Z'
+          model: nvidia/nemotron-3-ultra-550b-a55b
+          status: 200
+          latency_ms: 28521.8
+          ttft_ms: 2818.2
+          effective_effort: null
+          prompt_tokens: 46654
+          cached_tokens: 43840
+          completion_tokens: 619
+          total_tokens: 47273
+          tool_calls_emitted: 0
+          retries: 1
+          retry_wait_ms: 500
+    tool_calls:
+      emitted: 41
+      executed: 41
+      succeeded: 31
+      failed: 10
+      malformed_json: 0
+      by_tool:
+        - tool: update_steps
+          emitted: 6
+          succeeded: 6
+          failed: 0
+        - tool: write_file
+          emitted: 4
+          succeeded: 4
+          failed: 0
+        - tool: run_command
+          emitted: 31
+          succeeded: 21
+          failed: 10
+    artifacts:
+      output_dir: projects/liquid-sim
+      file_count: 5
+      total_bytes: 59609
+      total_lines: 2137
+      total_code_lines: 1602
+      files:
+        - path: projects/liquid-sim/app.js
+          bytes: 10066
+          lines: 361
+          code_lines: 257
+          comment_lines: 56
+          blank_lines: 48
+          language: javascript
+          sha256: d2f47a2d0d13f141c0dbb76a5aaeb84c36c7deb1c2aa097ec881754ddc7723a9
+        - path: projects/liquid-sim/index.html
+          bytes: 5640
+          lines: 115
+          code_lines: 106
+          comment_lines: 0
+          blank_lines: 9
+          language: html
+          sha256: 4b8989c502b4790d04135ff8c4b909c0827d064dadceade2768c733d9b54e030
+        - path: projects/liquid-sim/server.log
+          bytes: 60
+          lines: 1
+          code_lines: 1
+          comment_lines: 0
+          blank_lines: 0
+          language: other
+          sha256: 4d743851473e808d9c8f0a475e47be1939f48e6105b7ec5838ef9ab804eb348a
+        - path: projects/liquid-sim/sim.js
+          bytes: 28041
+          lines: 1073
+          code_lines: 784
+          comment_lines: 112
+          blank_lines: 177
+          language: javascript
+          sha256: 956619345da332c2ff035ae177907e8a5c52e1fbb543c5eda552bc1a384f26f7
+        - path: projects/liquid-sim/styles.css
+          bytes: 15802
+          lines: 587
+          code_lines: 454
+          comment_lines: 45
+          blank_lines: 88
+          language: css
+          sha256: 058b513950c218eeec39ee863b3ae37c6eeb19409b3b9af41cd62f538c453a3f
+    quality_evaluation:
+      status: pending_ci
+      score: null
+      max_score: 100
+      evaluated_at: null
+      categories: {}
+      checks: []
+      static_analysis: {}
+      performance: {}
+security_audit:
+  passed: true
+  checked_at: '2026-12-08T16:51:33.537Z'
+  leaked_agent_source_detected: false
+  secrets_detected: false
+  forbidden_files: []
+  hash_mismatches: []

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Liquid Simulator</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <h1>Liquid Simulator</h1>
+      <div class="header-controls">
+        <select id="preset-select" data-control="preset" aria-label="Simulation preset">
+          <option value="waterfall">Waterfall</option>
+          <option value="dam-break" selected>Dam Break</option>
+          <option value="zero-g">Zero-G</option>
+          <option value="slosh-tank">Slosh Tank</option>
+          <option value="fountain">Fountain</option>
+        </select>
+      </div>
+    </header>
+
+    <main class="main">
+      <div class="viewport-container">
+        <canvas id="sim-canvas" aria-label="Liquid simulation viewport"></canvas>
+        <div class="metrics-overlay" aria-live="polite">
+          <div class="metric">
+            <span class="metric-label">FPS</span>
+            <span class="metric-value" data-metric="fps">60</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Particles</span>
+            <span class="metric-value" data-metric="particles">0</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="controls-panel" role="group" aria-label="Simulation controls">
+        <div class="control-group">
+          <button data-control="toggle-play" aria-label="Pause simulation" class="btn btn-primary">
+            <span class="btn-icon play-icon" aria-hidden="true"></span>
+            <span class="btn-text">Pause</span>
+          </button>
+          <button data-control="reset" aria-label="Reset simulation" class="btn">
+            <span class="btn-icon reset-icon" aria-hidden="true"></span>
+            <span class="btn-text">Reset</span>
+          </button>
+          <button data-control="pour" aria-label="Pour liquid" class="btn">
+            <span class="btn-icon pour-icon" aria-hidden="true"></span>
+            <span class="btn-text">Pour</span>
+          </button>
+          <button data-control="shake" aria-label="Shake container" class="btn">
+            <span class="btn-icon shake-icon" aria-hidden="true"></span>
+            <span class="btn-text">Shake</span>
+          </button>
+        </div>
+
+        <div class="control-group sliders">
+          <label class="slider-label" for="gravity">
+            <span class="slider-name">Gravity</span>
+            <span class="slider-value" id="gravity-value">1.0</span>
+          </label>
+          <input type="range" id="gravity" data-control="gravity" min="0" max="3" step="0.1" value="1" aria-label="Gravity strength">
+
+          <label class="slider-label" for="viscosity">
+            <span class="slider-name">Viscosity</span>
+            <span class="slider-value" id="viscosity-value">0.5</span>
+          </label>
+          <input type="range" id="viscosity" data-control="viscosity" min="0" max="2" step="0.05" value="0.5" aria-label="Liquid viscosity">
+
+          <label class="slider-label" for="particle-size">
+            <span class="slider-name">Particle Size</span>
+            <span class="slider-value" id="particle-size-value">3</span>
+          </label>
+          <input type="range" id="particle-size" data-control="particle-size" min="1" max="8" step="1" value="3" aria-label="Particle render size">
+
+          <label class="slider-label" for="rest-density">
+            <span class="slider-name">Rest Density</span>
+            <span class="slider-value" id="rest-density-value">1.0</span>
+          </label>
+          <input type="range" id="rest-density" data-control="rest-density" min="0.5" max="2" step="0.1" value="1" aria-label="Rest density">
+        </div>
+
+        <div class="control-group color-picker">
+          <label class="slider-label">
+            <span class="slider-name">Dye Color</span>
+          </label>
+          <div class="color-options" role="radiogroup" aria-label="Dye color">
+            <input type="radio" name="dye-color" id="dye-blue" value="#0077ff" checked aria-label="Blue dye">
+            <label for="dye-blue" class="color-swatch" style="background: #0077ff;" aria-hidden="true"></label>
+            <input type="radio" name="dye-color" id="dye-cyan" value="#00ccff" aria-label="Cyan dye">
+            <label for="dye-cyan" class="color-swatch" style="background: #00ccff;" aria-hidden="true"></label>
+            <input type="radio" name="dye-color" id="dye-green" value="#00ff88" aria-label="Green dye">
+            <label for="dye-green" class="color-swatch" style="background: #00ff88;" aria-hidden="true"></label>
+            <input type="radio" name="dye-color" id="dye-orange" value="#ff8800" aria-label="Orange dye">
+            <label for="dye-orange" class="color-swatch" style="background: #ff8800;" aria-hidden="true"></label>
+            <input type="radio" name="dye-color" id="dye-pink" value="#ff0088" aria-label="Pink dye">
+            <label for="dye-pink" class="color-swatch" style="background: #ff0088;" aria-hidden="true"></label>
+            <input type="radio" name="dye-color" id="dye-purple" value="#8800ff" aria-label="Purple dye">
+            <label for="dye-purple" class="color-swatch" style="background: #8800ff;" aria-hidden="true"></label>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <p>SPH-based 2D Liquid Simulation • Drag in viewport to interact</p>
+    </footer>
+  </div>
+
+  <script src="sim.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
