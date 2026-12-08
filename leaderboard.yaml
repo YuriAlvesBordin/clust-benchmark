@@ -1,9 +1,37 @@
 # Clust Benchmark Leaderboard Data
 schema_version: 1.0.0
-generated_at: '2026-12-08T18:35:03.346Z'
+generated_at: '2026-12-08T18:39:39.195Z'
 baseline_agent: clust
 sort_by: score
 entries:
+  - agent: claude-code
+    provider: openai
+    model: nvidia/nemotron-3-ultra-550b-a55b
+    subagent_model: nvidia/nemotron-3-ultra-550b-a55b
+    effort: medium
+    branch: claude-code
+    repeats: 1
+    execution_order: sequential
+    overall_score: 286
+    max_score: 300
+    score_pct: 95.3
+    tetris_score: 94
+    conway_score: 97
+    liquid_score: 95
+    total_wall_s: 606.984
+    wall_iqr_s: 239.61
+    billable_non_cached_tokens: 618242
+    total_tokens: 6488418
+    cache_hit_pct: 91.52
+    est_cost_usd: 0
+    billable_tokens_per_quality_point: 2161.7
+    tokens_per_quality_point: 22686.8
+    tool_success_pct: 89.31
+    ci_status: evaluated
+    time_vs_baseline_pct: null
+    billable_tokens_vs_baseline_pct: null
+    total_tokens_vs_baseline_pct: null
+    cost_vs_baseline_pct: null
   - agent: antigravity
     provider: openai
     model: nvidia/nemotron-3-ultra-550b-a55b
@@ -15,9 +43,9 @@ entries:
     overall_score: 271
     max_score: 300
     score_pct: 90.3
-    tetris_score: null
-    conway_score: null
-    liquid_score: null
+    tetris_score: 97
+    conway_score: 91
+    liquid_score: 83
     total_wall_s: 41.745
     wall_iqr_s: 13.243
     billable_non_cached_tokens: 604211
@@ -26,36 +54,8 @@ entries:
     est_cost_usd: 0
     billable_tokens_per_quality_point: 2229.6
     tokens_per_quality_point: 19603.8
-    tool_success_pct: null
+    tool_success_pct: 79.84
     ci_status: evaluated
-    time_vs_baseline_pct: null
-    billable_tokens_vs_baseline_pct: null
-    total_tokens_vs_baseline_pct: null
-    cost_vs_baseline_pct: null
-  - agent: claude-code
-    provider: anthropic
-    model: nvidia/nemotron-3-ultra-550b-a55b
-    subagent_model: nvidia/nemotron-3-ultra-550b-a55b
-    effort: medium
-    branch: claude-code
-    repeats: 1
-    execution_order: sequential
-    overall_score: null
-    max_score: 300
-    score_pct: null
-    tetris_score: null
-    conway_score: null
-    liquid_score: null
-    total_wall_s: 0
-    wall_iqr_s: null
-    billable_non_cached_tokens: 0
-    total_tokens: 0
-    cache_hit_pct: 0
-    est_cost_usd: null
-    billable_tokens_per_quality_point: null
-    tokens_per_quality_point: null
-    tool_success_pct: null
-    ci_status: pending_ci
     time_vs_baseline_pct: null
     billable_tokens_vs_baseline_pct: null
     total_tokens_vs_baseline_pct: null
