@@ -2,12 +2,24 @@ name: Update Leaderboard
 
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Evaluate Agent Submission"]
+    types: [completed]
 
 permissions:
   contents: write
+  actions: read
+
+concurrency:
+  group: update-leaderboard
+  cancel-in-progress: false
 
 jobs:
   update:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,6 +30,58 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Download scored report from evaluation run
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: scored-report
+          path: ${{ runner.temp }}/scored
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Record evaluation score on agent branch
+        if: github.event_name == 'workflow_run'
+        env:
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          BRANCH="$HEAD_BRANCH"
+          case "$BRANCH" in
+            ""|main|master)
+              echo "::notice::Branch '$BRANCH' is not an agent branch; skipping score recording."
+              exit 0
+              ;;
+          esac
+
+          SRC="$RUNNER_TEMP/scored/scored-benchmark.yaml"
+          if [ ! -f "$SRC" ]; then
+            echo "::warning::scored-report artifact not found for run ${{ github.event.workflow_run.id }}; skipping score recording."
+            exit 0
+          fi
+
+          git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+          REMOTE_HEAD="$(git rev-parse "refs/remotes/origin/$BRANCH")"
+          if [ "$REMOTE_HEAD" != "$HEAD_SHA" ]; then
+            echo "::warning::Branch '$BRANCH' advanced since evaluation (evaluated $HEAD_SHA, now $REMOTE_HEAD); skipping score recording to avoid overwriting newer work."
+            exit 0
+          fi
+
+          WT="$RUNNER_TEMP/agent-wt"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git worktree add -B "$BRANCH" "$WT" "refs/remotes/origin/$BRANCH"
+          cp "$SRC" "$WT/benchmark.yaml"
+          git -C "$WT" add benchmark.yaml
+          if [ -n "$(git -C "$WT" status --porcelain -- benchmark.yaml)" ]; then
+            git -C "$WT" commit -m "ci: record evaluation score"
+            git -C "$WT" push origin "HEAD:refs/heads/$BRANCH"
+          else
+            echo "Evaluation score already recorded on '$BRANCH'."
+          fi
+          git worktree remove --force "$WT"
 
       - name: Fetch all agent branches
         run: git fetch origin "+refs/heads/*:refs/remotes/origin/*"
