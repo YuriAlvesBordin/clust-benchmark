@@ -1,6 +1,6 @@
 # Clust Benchmark Leaderboard Data
 schema_version: 1.0.0
-generated_at: '2026-12-08T18:39:39.195Z'
+generated_at: '2026-12-08T18:42:44.989Z'
 baseline_agent: clust
 sort_by: score
 entries:
@@ -23,7 +23,7 @@ entries:
     billable_non_cached_tokens: 618242
     total_tokens: 6488418
     cache_hit_pct: 91.52
-    est_cost_usd: 0
+    est_cost_usd: 1.503424
     billable_tokens_per_quality_point: 2161.7
     tokens_per_quality_point: 22686.8
     tool_success_pct: 89.31
@@ -51,7 +51,7 @@ entries:
     billable_non_cached_tokens: 604211
     total_tokens: 5312627
     cache_hit_pct: 90.14
-    est_cost_usd: 0
+    est_cost_usd: 1.432141
     billable_tokens_per_quality_point: 2229.6
     tokens_per_quality_point: 19603.8
     tool_success_pct: 79.84
