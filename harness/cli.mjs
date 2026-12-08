@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { isWindowsScript, measureFootprint, percentile, resolveAdapter } from "./adapters.mjs";
 import { resolvePythonExecutable, runAgentInPty } from "./pty.mjs";
 import { collectWorkspaceArtifacts } from "./collector.mjs";
+import { buildPricing, estimateCost, tokenShape } from "./pricing.mjs";
 import { generateLeaderboard } from "./leaderboard.mjs";
 import { TelemetryProxy } from "./proxy.mjs";
 import { buildReportMarkdown, publishRunBranch, sanitizeBranchSlug } from "./publisher.mjs";
@@ -60,6 +61,7 @@ export function loadBenchmarkConfig(configPath = DEFAULT_CONFIG_PATH) {
         "claude-sonnet-5-5": { input: 3.0, cache_write: 3.75, cache_read: 0.3, output: 15.0 },
         "claude-haiku-5-5": { input: 1.0, cache_write: 1.25, cache_read: 0.1, output: 5.0 },
       },
+      reference_pricing_usd_per_1m: { input: 1.0, cache_write: 1.25, cache_read: 0.1, output: 5.0 },
     };
   }
   return parseYaml(fs.readFileSync(configPath, "utf8"));
@@ -234,35 +236,7 @@ function runAgentProcess({ cmd, args, cwd, env, stdinText, timeoutMs, proxy = nu
   });
 }
 
-function loadPrices(cfg, pricesPath) {
-  const base = { ...(cfg.pricing_usd_per_1m || {}) };
-  if (pricesPath) {
-    const custom = JSON.parse(fs.readFileSync(path.resolve(pricesPath), "utf8"));
-    Object.assign(base, custom);
-  }
-  return base;
-}
-
-export function estimateCostUsd(modelName, tokens, pricesMap) {
-  const p = pricesMap?.[modelName];
-  if (!p) return null;
-  const inRate = Number(p.input ?? p.input_per_1m ?? 0);
-  const cacheWriteRate = Number(p.cache_write ?? p.cache_write_per_1m ?? inRate);
-  const cacheReadRate = Number(p.cache_read ?? p.cached_input_per_1m ?? inRate);
-  const outRate = Number(p.output ?? p.output_per_1m ?? 0);
-
-  const cacheCreate = Number(tokens.cache_creation_tokens || 0);
-  const pureInput = Math.max(0, Number(tokens.uncached_prompt_tokens || 0) - cacheCreate);
-  const cachedRead = Number(tokens.cached_tokens || 0);
-  const completion = Number(tokens.completion_tokens || 0);
-
-  const cost =
-    (pureInput / 1_000_000) * inRate +
-    (cacheCreate / 1_000_000) * cacheWriteRate +
-    (cachedRead / 1_000_000) * cacheReadRate +
-    (completion / 1_000_000) * outRate;
-  return round(cost, 6);
-}
+export { estimateCostUsd } from "./pricing.mjs";
 
 function emptyTokenObj() {
   return {
@@ -279,7 +253,7 @@ function emptyTokenObj() {
   };
 }
 
-function enrichTokens(rawTokens, modelId, pricesMap, reportedCostUsd) {
+function enrichTokens(rawTokens, modelId, pricing, reportedCostUsd) {
   const prompt = Number(rawTokens.prompt_tokens || 0);
   const cacheCreate = Number(rawTokens.cache_creation_tokens || 0);
   const cached = Number(rawTokens.cached_tokens || 0);
@@ -294,16 +268,8 @@ function enrichTokens(rawTokens, modelId, pricesMap, reportedCostUsd) {
   if (typeof reportedCostUsd === "number" && reportedCostUsd > 0) {
     estCost = round(reportedCostUsd, 6);
   } else {
-    estCost = estimateCostUsd(
-      modelId,
-      {
-        uncached_prompt_tokens: uncached,
-        cache_creation_tokens: cacheCreate,
-        cached_tokens: cached,
-        completion_tokens: completion,
-      },
-      pricesMap
-    );
+    const est = estimateCost(modelId, tokenShape({ prompt_tokens: prompt, uncached_prompt_tokens: uncached, cache_creation_tokens: cacheCreate, cached_tokens: cached, completion_tokens: completion }), pricing);
+    estCost = est ? est.cost_usd : null;
   }
 
   return {
@@ -345,7 +311,7 @@ async function runCohortForModel({
   agentSpecs,
   selectedTasks,
   manifest,
-  pricesMap,
+  pricing,
 }) {
   const effectiveEffort = opts.effort || modelSpec.effort || cfg.orchestration?.primary_effort || cfg.defaults?.effort || "medium";
   const orchestratorEnabled =
@@ -564,7 +530,7 @@ async function runCohortForModel({
         let anyPriced = false;
         for (const bm of parsedTelemetry.by_model) {
           const c =
-            typeof bm.est_cost_usd === "number" ? bm.est_cost_usd : estimateCostUsd(bm.model, bm, pricesMap);
+            typeof bm.est_cost_usd === "number" ? bm.est_cost_usd : estimateCost(bm.model, tokenShape(bm), pricing)?.cost_usd ?? null;
           if (typeof c === "number") {
             bm.est_cost_usd = c;
             sumModelCost += c;
@@ -583,7 +549,7 @@ async function runCohortForModel({
       const tokens = enrichTokens(
         rawTokens,
         modelSpec.id,
-        pricesMap,
+        pricing,
         reportedCost
       );
 
@@ -732,7 +698,7 @@ async function runCohortForModel({
           const mCost =
             typeof mRow.est_cost_usd === "number"
               ? mRow.est_cost_usd
-              : estimateCostUsd(mRow.model, mRow, pricesMap);
+              : estimateCost(mRow.model, tokenShape(mRow), pricing)?.cost_usd ?? null;
           if (!modelAgg.has(mRow.model)) {
             modelAgg.set(mRow.model, {
               model: mRow.model,
@@ -969,6 +935,11 @@ async function runCohortForModel({
 
       const report = {
         schema_version: "1.0.0",
+        cost_basis: {
+          kind: "simulated_reference",
+          note: "USD costs are simulated with reference_pricing_usd_per_1m for models priced 0 or without a price on a free/local upstream; not real invoices.",
+          reference_pricing_usd_per_1m: pricing.referenceRates,
+        },
         benchmark: {
           id: `${st.slug}-${new Date().toISOString().replace(/[:.]/g, "-")}`,
           suite: manifest.suite,
@@ -1044,6 +1015,7 @@ async function runCohortForModel({
           tokens: {
             ...totalTokensObj,
             est_cost_usd: sumCost !== null ? round(sumCost, 6) : null,
+            est_cost_basis: "simulated_reference",
             by_model: byModelArr,
           },
           api_requests: {
@@ -1277,7 +1249,10 @@ async function cmdRun(args) {
     };
   });
 
-  const pricesMap = loadPrices(cfg, opts.prices);
+  const pricing = buildPricing(cfg, opts.prices, {
+    name: opts.provider || cfg.provider?.name,
+    upstream: opts.upstream || cfg.provider?.upstream,
+  });
   const baseOutDir = path.resolve(opts.outDir || path.join(REPO_ROOT, ".tmp", "runs"));
 
   for (const modelSpec of selectedModels) {
@@ -1292,7 +1267,7 @@ async function cmdRun(args) {
       agentSpecs,
       selectedTasks,
       manifest,
-      pricesMap,
+      pricing,
     });
   }
 }

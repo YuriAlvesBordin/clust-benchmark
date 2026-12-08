@@ -8,6 +8,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseYaml, stringifyYaml } from "./yaml.mjs";
+import { buildPricing, estimateCost, tokenShape } from "./pricing.mjs";
+
+function recalcCostFromByModel(tok, pricing) {
+  const rows = Array.isArray(tok.by_model) ? tok.by_model : [];
+  let sum = 0;
+  let priced = false;
+  for (const bm of rows) {
+    const est = estimateCost(bm.model, tokenShape(bm), pricing);
+    if (est) {
+      sum += est.cost_usd;
+      priced = true;
+    }
+  }
+  return priced ? Math.round(sum * 1e6) / 1e6 : null;
+}
 
 function round(n, digits = 1) {
   const f = 10 ** digits;
@@ -104,6 +119,9 @@ export function generateLeaderboard({
 }) {
   const absRepo = path.resolve(repoDir);
   const items = inputDir ? collectDirYamls(inputDir) : collectBranchYamls(absRepo);
+  const cfgPath = path.join(absRepo, "benchmark.config.yaml");
+  const cfg = fs.existsSync(cfgPath) ? parseYaml(fs.readFileSync(cfgPath, "utf8")) : {};
+  const pricing = buildPricing(cfg);
 
   const rows = items.map(({ branch, report }) => {
     const tasksById = new Map((report.tasks || []).map((t) => [t.id, t]));
@@ -121,7 +139,12 @@ export function generateLeaderboard({
       tok.cache_hit_pct ??
         (tok.prompt_tokens > 0 ? round(((tok.cached_tokens || 0) / tok.prompt_tokens) * 100, 1) : 0)
     );
-    const estCostUsd = typeof tok.est_cost_usd === "number" ? tok.est_cost_usd : null;
+    const reportedCostUsd = typeof tok.est_cost_usd === "number" ? tok.est_cost_usd : null;
+    // Reports written before reference pricing have est_cost_usd 0: recompute from by_model (simulated).
+    const estCostUsd =
+      reportedCostUsd !== null && reportedCostUsd > 0
+        ? reportedCostUsd
+        : recalcCostFromByModel(tok, pricing) ?? reportedCostUsd;
     const totalWall = Number(report.summary?.timing?.total_wall_s_median ?? report.summary?.timing?.total_wall_s ?? 0);
     const wallIqr = report.summary?.timing?.wall_s_stats?.iqr ?? null;
     const repeats = Number(report.benchmark?.repeats ?? 1);
@@ -225,14 +248,14 @@ export function generateLeaderboard({
     `- **Statistical rigor**: Each task reports the **median** across \`N\` repeated trials (default \`N=3\`) with IQR dispersion; multi-agent cohorts run **interleaved** round-robin.`
   );
   md.push(
-    `- **Fair token & cost accounting**: Reports **Non-Cached + Output Tokens** alongside Total Tokens (with cache hit %) and estimated **USD cost**.`
+    `- **Fair token & cost accounting**: Reports **Non-Cached + Output Tokens** alongside Total Tokens (with cache hit %) and **simulated reference USD cost** (free/zero-priced models use \`reference_pricing_usd_per_1m\`: input ${pricing.referenceRates.input}, cache write ${pricing.referenceRates.cache_write}, cache read ${pricing.referenceRates.cache_read}, output ${pricing.referenceRates.output} USD per 1M tokens). These are simulated, not real invoices.`
   );
   md.push(
     `- **Baseline**: Relative \`vs ${baseline}\` percentages compare each run against \`${baseline}\` on the exact same \`(orchestrator, subagent, effort)\` configuration.`
   );
   md.push("");
   md.push(
-    `| Rank | Agent | Orchestrator -> Subagent (Effort) | Runs (N) | Overall Score | Tetris | Conway | Liquid | Wall Median (s) | vs ${baseline} Time | Non-Cached+Out | vs ${baseline} Non-Cached | Total Tokens (Cache %) | Est. Cost (USD) | vs ${baseline} Cost | Branch |`
+    `| Rank | Agent | Orchestrator -> Subagent (Effort) | Runs (N) | Overall Score | Tetris | Conway | Liquid | Wall Median (s) | vs ${baseline} Time | Non-Cached+Out | vs ${baseline} Non-Cached | Total Tokens (Cache %) | Sim. Ref. Cost (USD) | vs ${baseline} Cost | Branch |`
   );
   md.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 
