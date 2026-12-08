@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="description" content="Interactive 2D Liquid Simulator with particle-based fluid dynamics">
+    <title>Liquid Simulator</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="app-container">
+        <header class="app-header">
+            <h1 class="app-title">Liquid Simulator</h1>
+            <p class="app-subtitle">Interactive 2D Fluid Dynamics</p>
+        </header>
+
+        <main class="app-main">
+            <section class="simulation-section" aria-label="Fluid simulation viewport">
+                <div class="canvas-wrapper">
+                    <canvas id="sim-canvas" aria-label="Fluid simulation canvas" role="img"></canvas>
+                    <div class="canvas-overlay" aria-hidden="true">
+                        <span class="metric" data-metric="fps">FPS: --</span>
+                        <span class="metric" data-metric="particles">Particles: --</span>
+                    </div>
+                </div>
+            </section>
+
+            <section class="controls-section" aria-label="Simulation controls">
+                <div class="control-group">
+                    <h2 class="control-group-title">Playback</h2>
+                    <div class="button-group">
+                        <button
+                            id="btn-toggle-play"
+                            data-control="toggle-play"
+                            class="btn btn-primary"
+                            aria-label="Pause simulation"
+                            aria-pressed="false">
+                            <span class="btn-icon" aria-hidden="true">⏸</span>
+                            <span class="btn-text">Pause</span>
+                        </button>
+                        <button
+                            id="btn-reset"
+                            data-control="reset"
+                            class="btn btn-secondary"
+                            aria-label="Reset simulation to initial state">
+                            <span class="btn-icon" aria-hidden="true">↺</span>
+                            <span class="btn-text">Reset</span>
+                        </button>
+                        <button
+                            id="btn-pour"
+                            data-control="pour"
+                            class="btn btn-accent"
+                            aria-label="Pour fresh liquid into container">
+                            <span class="btn-icon" aria-hidden="true">💧</span>
+                            <span class="btn-text">Pour</span>
+                        </button>
+                        <button
+                            id="btn-shake"
+                            data-control="shake"
+                            class="btn btn-secondary"
+                            aria-label="Apply shake impulse to fluid">
+                            <span class="btn-icon" aria-hidden="true">🌊</span>
+                            <span class="btn-text">Shake</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="control-group">
+                    <h2 class="control-group-title">Physics Parameters</h2>
+
+                    <div class="slider-control">
+                        <label for="gravity" class="slider-label">
+                            <span class="slider-name">Gravity</span>
+                            <span class="slider-value" id="gravity-value">1.0</span>
+                        </label>
+                        <input
+                            type="range"
+                            id="gravity"
+                            data-control="gravity"
+                            min="0"
+                            max="3"
+                            step="0.1"
+                            value="1.0"
+                            class="slider"
+                            aria-label="Gravity strength">
+                    </div>
+
+                    <div class="slider-control">
+                        <label for="viscosity" class="slider-label">
+                            <span class="slider-name">Viscosity</span>
+                            <span class="slider-value" id="viscosity-value">0.5</span>
+                        </label>
+                        <input
+                            type="range"
+                            id="viscosity"
+                            data-control="viscosity"
+                            min="0"
+                            max="1"
+                            step="0.05"
+                            value="0.5"
+                            class="slider"
+                            aria-label="Liquid viscosity">
+                    </div>
+
+                    <div class="slider-control">
+                        <label for="particle-size" class="slider-label">
+                            <span class="slider-name">Particle Size</span>
+                            <span class="slider-value" id="particle-size-value">3</span>
+                        </label>
+                        <input
+                            type="range"
+                            id="particle-size"
+                            data-control="particle-size"
+                            min="1"
+                            max="8"
+                            step="1"
+                            value="3"
+                            class="slider"
+                            aria-label="Particle render size">
+                    </div>
+                </div>
+
+                <div class="control-group">
+                    <h2 class="control-group-title">Presets</h2>
+                    <div class="preset-buttons">
+                        <button
+                            data-control="preset"
+                            data-preset="waterfall"
+                            class="preset-btn"
+                            aria-label="Waterfall preset">
+                            Waterfall
+                        </button>
+                        <button
+                            data-control="preset"
+                            data-preset="dam-break"
+                            class="preset-btn"
+                            aria-label="Dam break preset">
+                            Dam Break
+                        </button>
+                        <button
+                            data-control="preset"
+                            data-preset="zero-g"
+                            class="preset-btn"
+                            aria-label="Zero gravity preset">
+                            Zero-G
+                        </button>
+                        <button
+                            data-control="preset"
+                            data-preset="slosh"
+                            class="preset-btn"
+                            aria-label="Slosh tank preset">
+                            Slosh Tank
+                        </button>
+                    </div>
+                </div>
+
+                <div class="control-group">
+                    <h2 class="control-group-title">Color</h2>
+                    <div class="color-picker">
+                        <input
+                            type="color"
+                            id="fluid-color"
+                            data-control="color"
+                            value="#4a9eff"
+                            aria-label="Fluid color">
+                        <label for="fluid-color" class="color-label">Fluid Color</label>
+                    </div>
+                    <div class="color-presets" aria-label="Color presets">
+                        <button class="color-preset" data-color="#4a9eff" aria-label="Blue" style="background: #4a9eff"></button>
+                        <button class="color-preset" data-color="#ff6b6b" aria-label="Red" style="background: #ff6b6b"></button>
+                        <button class="color-preset" data-color="#51cf66" aria-label="Green" style="background: #51cf66"></button>
+                        <button class="color-preset" data-color="#ffd43b" aria-label="Yellow" style="background: #ffd43b"></button>
+                        <button class="color-preset" data-color="#cc5de8" aria-label="Purple" style="background: #cc5de8"></button>
+                        <button class="color-preset" data-color="#ff8787" aria-label="Pink" style="background: #ff8787"></button>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <footer class="app-footer">
+            <p>Click and drag in the simulation to interact with the fluid</p>
+        </footer>
+    </div>
+
+    <script type="module" src="sim.js"></script>
+</body>
+</html>

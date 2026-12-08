@@ -1,0 +1,17 @@
+name: Evaluate Agent Submission
+
+on:
+  push:
+    branches-ignore:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    uses: YuriAlvesBordin/clust-benchmark/.github/workflows/reusable-evaluate.yml@main
+    with:
+      branch: ${{ github.ref_name }}
