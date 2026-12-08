@@ -266,7 +266,7 @@ export function parseYaml(text) {
     const cleaned = stripComment(rawLines[i]);
     if (cleaned.trim() === "") continue;
     const indent = cleaned.match(/^ */)[0].length;
-    lines.push({ indent, text: cleaned.slice(indent), raw: rawLines[i] });
+    lines.push({ indent, text: cleaned.slice(indent), raw: rawLines[i], no: i });
   }
   if (lines.length === 0) return {};
 
@@ -290,6 +290,36 @@ export function parseYaml(text) {
       idx++;
     }
     return keepTrailing ? out.join("\n") + "\n" : out.join("\n");
+  }
+
+  function isSeqLine(ln) {
+    return ln.text === "-" || ln.text.startsWith("- ");
+  }
+
+  // Junta continuações de escalar multilinha (plain, 'simples' ou "duplas") como o PyYAML emite.
+  // `first` é o texto já consumido da linha da chave/item; linhas mais indentadas que parentIndent são continuação.
+  function gatherScalar(first, parentIndent) {
+    const f = first.trim();
+    let quote = null;
+    if (f.startsWith('"') && !(f.length >= 2 && f.endsWith('"'))) quote = '"';
+    else if (f.startsWith("'") && !(f.length >= 2 && f.endsWith("'"))) quote = "'";
+    else if (f === "" || /^[\[{|>&*!%@`"']/.test(f)) return first;
+    let text = f;
+    let prev = lines[idx - 1];
+    while (idx < lines.length && lines[idx].indent > parentIndent) {
+      const nxt = lines[idx];
+      const blanks = nxt.no - prev.no - 1;
+      let piece = nxt.text.trim();
+      if (quote === '"' && piece.startsWith("\\ ")) piece = piece.slice(1);
+      if (blanks > 0) text += (quote === '"' ? "\\n" : "\n").repeat(blanks);
+      else if (quote === '"' && text.endsWith("\\")) text = text.slice(0, -1);
+      else text += " ";
+      text += piece;
+      prev = nxt;
+      idx++;
+      if (quote !== null && piece.endsWith(quote)) break;
+    }
+    return text;
   }
 
   function parseSequence(seqIndent) {
@@ -318,13 +348,13 @@ export function parseYaml(text) {
         if (v === "|" || v === "|-") {
           obj[k] = parseBlockScalar(v, seqIndent + 2);
         } else if (v === "") {
-          if (idx < lines.length && lines[idx].indent > seqIndent + 2) {
+          if (idx < lines.length && (lines[idx].indent > seqIndent + 2 || (lines[idx].indent === seqIndent + 2 && isSeqLine(lines[idx])))) {
             obj[k] = parseBlock(lines[idx].indent);
           } else {
             obj[k] = null;
           }
         } else {
-          obj[k] = parseScalar(v);
+          obj[k] = parseScalar(gatherScalar(v, seqIndent + 2));
         }
         if (idx < lines.length && lines[idx].indent === seqIndent + 2 && !lines[idx].text.startsWith("- ")) {
           const more = parseMapping(seqIndent + 2);
@@ -332,7 +362,7 @@ export function parseYaml(text) {
         }
         arr.push(obj);
       } else {
-        arr.push(parseScalar(rest));
+        arr.push(parseScalar(gatherScalar(rest, seqIndent)));
       }
     }
     return arr;
@@ -353,13 +383,13 @@ export function parseYaml(text) {
       if (v === "|" || v === "|-") {
         obj[k] = parseBlockScalar(v, mapIndent);
       } else if (v === "") {
-        if (idx < lines.length && lines[idx].indent > mapIndent) {
+        if (idx < lines.length && (lines[idx].indent > mapIndent || (lines[idx].indent === mapIndent && isSeqLine(lines[idx])))) {
           obj[k] = parseBlock(lines[idx].indent);
         } else {
           obj[k] = null;
         }
       } else {
-        obj[k] = parseScalar(v);
+        obj[k] = parseScalar(gatherScalar(v, mapIndent));
       }
     }
     return obj;

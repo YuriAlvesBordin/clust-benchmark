@@ -169,7 +169,7 @@ def main() -> int:
 
     out_yaml = Path(args.out_yaml)
     out_yaml.parent.mkdir(parents=True, exist_ok=True)
-    out_yaml.write_text(yaml.safe_dump(report, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    out_yaml.write_text(yaml.safe_dump(report, sort_keys=False, allow_unicode=True, width=10**9), encoding="utf-8")
 
     out_summary = Path(args.out_summary)
     out_summary.parent.mkdir(parents=True, exist_ok=True)
